@@ -96,6 +96,26 @@ const isRedDayDateStr = (dateStr, dayOfWeek) => {
   return dayOfWeek === 0 || dayOfWeek === 6 || FIXED_HOLIDAYS.has(dateStr);
 };
 
+const getMonthCalendarDays = (targetYear, targetMonth0Based) => {
+  const total = new Date(targetYear, targetMonth0Based + 1, 0).getDate();
+  const dayNames = ['일', '월', '화', '수', '목', '금', '토'];
+  return Array.from({ length: total }, (_, i) => {
+    const d = new Date(targetYear, targetMonth0Based, i + 1);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const dateStr = yyyy + '-' + mm + '-' + dd;
+    const dayOfWeek = d.getDay();
+    return {
+      dateStr,
+      day: i + 1,
+      dayOfWeek,
+      dayName: dayNames[dayOfWeek],
+      isRedDay: isRedDayDateStr(dateStr, dayOfWeek)
+    };
+  });
+};
+
 const isStaffHiddenOnDate = (staff, dateStr) => {
   if (!staff || !dateStr) return false;
   if (staff.status === 'RESIGNED' && staff.resignedAt) {
@@ -417,7 +437,6 @@ const calculateEarnedLeaveByHireYearMonth = (hireDateStr, referenceDate = new Da
 export default function App() {
   const [fbReady, setFbReady] = useState(false);
   const [syncStatus, setSyncStatus] = useState('연결 중...');
-  // 마스터 비밀번호 (기존 adminPin과 호환) 및 일반 관리자 계정 목록
   const [masterPassword, setMasterPassword] = useState('0000');
   const [adminPin, setAdminPin] = useState('0000');
   const [adminAccounts, setAdminAccounts] = useState([]);
@@ -449,11 +468,14 @@ export default function App() {
   const [passwordInput, setPasswordInput] = useState('');
   const [loginError, setLoginError] = useState('');
 
-  // 관리자 계정 추가 폼 상태
+  // 관리자 계정 추가 및 개인 비밀번호 변경 상태
   const [newAdminName, setNewAdminName] = useState('');
   const [newAdminLoginId, setNewAdminLoginId] = useState('');
   const [newAdminPassword, setNewAdminPassword] = useState('');
   const [newMasterPasswordInput, setNewMasterPasswordInput] = useState('');
+  const [currentAdminOldPwInput, setCurrentAdminOldPwInput] = useState('');
+  const [currentAdminNewPwInput, setCurrentAdminNewPwInput] = useState('');
+  const [currentAdminConfirmPwInput, setCurrentAdminConfirmPwInput] = useState('');
 
   const [activeTab, setActiveTab] = useState('schedule');
   const [selectedStoreId, setSelectedStoreId] = useState('ALL');
@@ -562,7 +584,22 @@ export default function App() {
 
   const isAdmin = currentUser?.role === 'admin';
   const isMasterAdmin = isAdmin && currentUser?.adminId === 'MASTER';
+  const isSubAdmin = isAdmin && currentUser?.adminId !== 'MASTER';
   const adminDisplayName = isAdmin ? currentUser.adminName || '본사 관리자' : '';
+
+  const activeStaffProfile = useMemo(() => {
+    if (currentUser?.role !== 'staff') return null;
+    return staffList.find((s) => s.id === currentUser.staff.id) || currentUser.staff;
+  }, [currentUser, staffList]);
+
+  // 1 & 2. TF팀장, 슈퍼바이저 권한 플래그: 전 매장 조회(배분집계·일별매출·휴가연차) + 근무 스케줄 승인/승인해제만 허용
+  const isFieldLeader =
+    !isAdmin &&
+    (activeStaffProfile?.role === 'TF팀장' || activeStaffProfile?.role === '슈퍼바이저');
+  const canViewAllStores = isAdmin || isFieldLeader;
+  const canApproveSchedules = isAdmin || isFieldLeader;
+  const isManager = !isAdmin && activeStaffProfile?.role === '매니저';
+  const myStoreObj = !isAdmin ? stores.find((s) => s.id === activeStaffProfile?.storeId) : null;
 
   useEffect(() => {
     if (!isMasterAdmin && activeTab === 'labor_forecast') {
@@ -570,17 +607,9 @@ export default function App() {
     }
   }, [isMasterAdmin, activeTab]);
 
-  const activeStaffProfile = useMemo(() => {
-    if (currentUser?.role !== 'staff') return null;
-    return staffList.find((s) => s.id === currentUser.staff.id) || currentUser.staff;
-  }, [currentUser, staffList]);
-
-  const isManager = !isAdmin && activeStaffProfile?.role === '매니저';
-  const myStoreObj = !isAdmin ? stores.find((s) => s.id === activeStaffProfile?.storeId) : null;
-
   useEffect(() => {
     if (!currentUser) return;
-    if (isAdmin) {
+    if (canViewAllStores) {
       if (selectedStoreId && selectedStoreId !== 'ALL') {
         setAutoTargetStoreId(selectedStoreId);
       } else if (!autoTargetStoreId && stores[0]) {
@@ -589,7 +618,7 @@ export default function App() {
     } else if (activeStaffProfile?.storeId) {
       setAutoTargetStoreId(activeStaffProfile.storeId);
     }
-  }, [currentUser, isAdmin, selectedStoreId, stores, activeStaffProfile, autoTargetStoreId]);
+  }, [currentUser, canViewAllStores, selectedStoreId, stores, activeStaffProfile, autoTargetStoreId]);
 
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
@@ -605,30 +634,35 @@ export default function App() {
     return Number(storeObj.targetSales) || 0;
   };
 
-  const daysInMonth = useMemo(() => {
-    const total = new Date(year, month + 1, 0).getDate();
-    return Array.from({ length: total }, (_, i) => {
-      const d = new Date(year, month, i + 1);
-      const yyyy = d.getFullYear();
-      const mm = String(d.getMonth() + 1).padStart(2, '0');
-      const dd = String(d.getDate()).padStart(2, '0');
-      const dateStr = yyyy + '-' + mm + '-' + dd;
-      const dayOfWeek = d.getDay();
-      const dayNames = ['일', '월', '화', '수', '목', '금', '토'];
-      return {
-        dateStr,
-        day: i + 1,
-        dayOfWeek,
-        dayName: dayNames[dayOfWeek],
-        isRedDay: isRedDayDateStr(dateStr, dayOfWeek)
-      };
-    });
-  }, [year, month]);
+  const daysInMonth = useMemo(() => getMonthCalendarDays(year, month), [year, month]);
 
+  // 3. 당월 기준 휴무일수(토·일·공휴일) 및 기준 근무일수(평일) 계산
   const monthRedDayCount = useMemo(
     () => daysInMonth.filter((d) => d.isRedDay).length,
     [daysInMonth]
   );
+  const monthWeekdayCount = useMemo(
+    () => daysInMonth.length - monthRedDayCount,
+    [daysInMonth, monthRedDayCount]
+  );
+
+  // 전월 캘린더 및 전월 이월휴무 계산
+  const prevMonthInfo = useMemo(() => {
+    const prevDate = new Date(year, month - 1, 1);
+    const pYear = prevDate.getFullYear();
+    const pMonth = prevDate.getMonth();
+    const pDays = getMonthCalendarDays(pYear, pMonth);
+    const pRedDays = pDays.filter((d) => d.isRedDay).length;
+    const pWeekdays = pDays.length - pRedDays;
+    return {
+      year: pYear,
+      month: pMonth,
+      prefix: pYear + '-' + String(pMonth + 1).padStart(2, '0'),
+      days: pDays,
+      redDayCount: pRedDays,
+      weekdayCount: pWeekdays
+    };
+  }, [year, month]);
 
   const activeStaffList = useMemo(
     () => staffList.filter((s) => s.status !== 'RESIGNED'),
@@ -643,6 +677,37 @@ export default function App() {
       return resignMonthPrefix >= currentMonthPrefix;
     });
   }, [staffList, currentMonthPrefix]);
+
+  // 전월 이월휴무(전월 기준 휴무일수보다 적게 쉰 일수) 계산
+  const prevMonthCarryoverByStaff = useMemo(() => {
+    const map = {};
+    staffList.forEach((stf) => {
+      if (stf.status === 'RESIGNED' && stf.resignedAt && stf.resignedAt < prevMonthInfo.prefix + '-01') {
+        map[stf.id] = 0;
+        return;
+      }
+      const validPrevDays = prevMonthInfo.days.filter((d) => !isStaffHiddenOnDate(stf, d.dateStr));
+      if (validPrevDays.length === 0) {
+        map[stf.id] = 0;
+        return;
+      }
+      // 전월 스케줄 입력 내역이 전혀 없으면 미작성 월로 간주해 이월 0 처리
+      const hasAnyPrevEntry = validPrevDays.some((d) => Boolean(schedules[d.dateStr + '_' + stf.id]));
+      if (!hasAnyPrevEntry) {
+        map[stf.id] = 0;
+        return;
+      }
+      const prevStandardOff = validPrevDays.filter((d) => d.isRedDay).length;
+      let prevActualOff = 0;
+      validPrevDays.forEach((d) => {
+        if (schedules[d.dateStr + '_' + stf.id] === '휴무') {
+          prevActualOff += 1;
+        }
+      });
+      map[stf.id] = Math.max(0, prevStandardOff - prevActualOff);
+    });
+    return map;
+  }, [staffList, prevMonthInfo, schedules]);
 
   const leaveSummaryByStaff = useMemo(() => {
     const map = {};
@@ -759,9 +824,10 @@ export default function App() {
         return;
       }
       if (pinInput === target.pin) {
+        const isLeaderRole = target.role === 'TF팀장' || target.role === '슈퍼바이저';
         setCurrentUser({ role: 'staff', staff: target });
         setPinInput('');
-        setSelectedStoreId(target.storeId);
+        setSelectedStoreId(isLeaderRole ? 'ALL' : target.storeId);
         setAutoTargetStoreId(target.storeId);
         setActiveTab('schedule');
       } else {
@@ -774,6 +840,9 @@ export default function App() {
     setCurrentUser(null);
     setPinInput('');
     setPasswordInput('');
+    setCurrentAdminOldPwInput('');
+    setCurrentAdminNewPwInput('');
+    setCurrentAdminConfirmPwInput('');
     setLoginError('');
     setAutoDraftSchedule({});
     setAutoAnalysisMeta(null);
@@ -853,6 +922,39 @@ export default function App() {
     saveToCloud({ masterPassword: trimmed, adminPin: trimmed });
     setNewMasterPasswordInput('');
     alert('마스터 관리자 비밀번호가 변경되었습니다.');
+  };
+
+  // 4. 일반 관리자 본인이 로그인 후 자신의 비밀번호 직접 변경
+  const handleSelfAdminPasswordChange = (e) => {
+    e.preventDefault();
+    if (!isSubAdmin) return;
+    const myAdminObj = adminAccounts.find((a) => a.id === currentUser.adminId);
+    if (!myAdminObj) {
+      alert('관리자 계정 정보를 찾을 수 없습니다.');
+      return;
+    }
+    const currentExpected = myAdminObj.password || myAdminObj.pin || '';
+    if (currentAdminOldPwInput !== currentExpected) {
+      alert('현재 비밀번호가 일치하지 않습니다.');
+      return;
+    }
+    if (currentAdminNewPwInput.trim().length < 4) {
+      alert('새 비밀번호는 4자 이상으로 입력해 주세요.');
+      return;
+    }
+    if (currentAdminNewPwInput !== currentAdminConfirmPwInput) {
+      alert('새 비밀번호 확인이 일치하지 않습니다.');
+      return;
+    }
+    const updated = adminAccounts.map((a) =>
+      a.id === myAdminObj.id ? { ...a, password: currentAdminNewPwInput.trim() } : a
+    );
+    setAdminAccounts(updated);
+    saveToCloud({ adminAccounts: updated });
+    setCurrentAdminOldPwInput('');
+    setCurrentAdminNewPwInput('');
+    setCurrentAdminConfirmPwInput('');
+    alert('비밀번호가 성공적으로 변경되었습니다.');
   };
 
   const getStoreApprovalInfo = (storeId) => {
@@ -941,11 +1043,11 @@ export default function App() {
       }
       const st = getStoreApprovalInfo(staff.storeId).status;
       if (st === 'APPROVED') {
-        alert('관리자 승인이 완료된 스케줄입니다. 변경하려면 관리자에게 승인 해제를 요청하세요.');
+        alert('승인이 완료된 스케줄입니다. 변경하려면 관리자 또는 TF팀장·슈퍼바이저에게 승인 해제를 요청하세요.');
         return;
       }
       if (st === 'PENDING') {
-        alert('현재 관리자 승인 심사 중입니다.');
+        alert('현재 승인 심사 중입니다.');
         return;
       }
     }
@@ -964,7 +1066,7 @@ export default function App() {
 
   const handleRequestScheduleApproval = (storeId) => {
     if (!isManager || !storeId) return;
-    if (!window.confirm(year + '년 ' + (month + 1) + '월 스케줄을 관리자에게 승인 요청하시겠습니까?')) return;
+    if (!window.confirm(year + '년 ' + (month + 1) + '월 스케줄을 승인 요청하시겠습니까?')) return;
     const key = currentMonthPrefix + '_' + storeId;
     const updated = {
       ...scheduleApprovals,
@@ -977,17 +1079,21 @@ export default function App() {
     };
     setScheduleApprovals(updated);
     saveToCloud({ scheduleApprovals: updated });
-    alert('관리자에게 스케줄 승인이 요청되었습니다.');
+    alert('스케줄 승인이 요청되었습니다.');
   };
 
   const handleDecideScheduleApproval = (storeId, nextStatus) => {
-    if (!isAdmin || !storeId) return;
+    if (!canApproveSchedules || !storeId) return;
     let rejectReason = '';
     if (nextStatus === 'REJECTED') {
       const inputReason = window.prompt('매니저에게 전달할 수정요청(반려) 사유를 입력하세요:', '근무 인원 또는 휴무 배치를 재조정해 주세요.');
       if (inputReason === null) return;
       rejectReason = inputReason.trim();
     }
+
+    const deciderLabel = isAdmin
+      ? adminDisplayName
+      : (activeStaffProfile?.name || '') + ' (' + (activeStaffProfile?.role || '') + ')';
 
     const key = currentMonthPrefix + '_' + storeId;
     const prev = scheduleApprovals[key] || {};
@@ -999,7 +1105,7 @@ export default function App() {
         approved: nextStatus === 'APPROVED',
         rejectReason: nextStatus === 'REJECTED' ? rejectReason : '',
         decidedAt: new Date().toISOString(),
-        decidedBy: adminDisplayName || '관리자'
+        decidedBy: deciderLabel
       }
     };
     setScheduleApprovals(updated);
@@ -1455,13 +1561,14 @@ export default function App() {
   };
 
   const visibleStaff = useMemo(() => {
-    if (currentUser?.role === 'staff' && activeStaffProfile) {
+    if (!canViewAllStores && activeStaffProfile) {
       return scheduleVisibleStaffList.filter((s) => s.storeId === activeStaffProfile.storeId);
     }
     if (selectedStoreId === 'ALL') return scheduleVisibleStaffList;
     return scheduleVisibleStaffList.filter((s) => s.storeId === selectedStoreId);
-  }, [currentUser, activeStaffProfile, selectedStoreId, scheduleVisibleStaffList]);
+  }, [canViewAllStores, activeStaffProfile, selectedStoreId, scheduleVisibleStaffList]);
 
+  // 3. 직원별 당월 근무/휴무/연차 및 전월 이월휴무 · 당월 발생 이월휴무 집계
   const scheduleSummaryByStaff = useMemo(() => {
     const map = {};
     visibleStaff.forEach((stf) => {
@@ -1471,7 +1578,14 @@ export default function App() {
       let leaveUsed = 0;
       let streak = 0;
       let maxStreak = 0;
+      let hasAnyScheduleEntry = false;
       const groupDays = { 'A조': 0, 'B조': 0, 'C조': 0, 'F조': 0 };
+
+      const validDays = daysInMonth.filter((d) => !isStaffHiddenOnDate(stf, d.dateStr));
+      const baseStandardOffDays = validDays.filter((d) => d.isRedDay).length;
+      const baseStandardWorkDays = validDays.length - baseStandardOffDays;
+      const prevCarryoverOff = prevMonthCarryoverByStaff[stf.id] || 0;
+      const recommendedOffDays = Math.min(validDays.length, baseStandardOffDays + prevCarryoverOff);
 
       daysInMonth.forEach((d) => {
         if (isStaffHiddenOnDate(stf, d.dateStr)) {
@@ -1479,6 +1593,8 @@ export default function App() {
           return;
         }
         const code = schedules[d.dateStr + '_' + stf.id] || '';
+        if (code) hasAnyScheduleEntry = true;
+
         if (isWorkCode(code)) {
           workDays += 1;
           streak += 1;
@@ -1502,6 +1618,11 @@ export default function App() {
         }
       });
 
+      // 당월 기준 휴무일수보다 실제 휴무일수가 적을 경우 차액만큼 이월휴무 발생 (당월 입력이 있을 때 산출)
+      const carryoverOffToNextMonth = hasAnyScheduleEntry
+        ? Math.max(0, baseStandardOffDays - offDays)
+        : 0;
+
       const groupBreakdownText = BASE_WORK_GROUPS
         .filter((g) => groupDays[g] > 0)
         .map((g) => g.replace('조', '') + ' ' + groupDays[g] + '일')
@@ -1514,11 +1635,90 @@ export default function App() {
         leaveUsed: Number(leaveUsed.toFixed(1)),
         maxStreak,
         groupDays,
-        groupBreakdownText: groupBreakdownText || '-'
+        groupBreakdownText: groupBreakdownText || '-',
+        baseStandardWorkDays,
+        baseStandardOffDays,
+        prevCarryoverOff,
+        recommendedOffDays,
+        carryoverOffToNextMonth
       };
     });
     return map;
-  }, [visibleStaff, daysInMonth, schedules]);
+  }, [visibleStaff, daysInMonth, schedules, prevMonthCarryoverByStaff]);
+
+  // 3. 익월 스케줄에 전월 이월휴무만큼 휴무를 자동 추가 배치하는 버튼 핸들러
+  const handleApplyCarryoverOffToNextMonth = () => {
+    const nextDate = new Date(year, month + 1, 1);
+    const nYear = nextDate.getFullYear();
+    const nMonth = nextDate.getMonth();
+    const nDays = getMonthCalendarDays(nYear, nMonth);
+    const nMonthPrefix = nYear + '-' + String(nMonth + 1).padStart(2, '0');
+
+    const updatedSchedules = { ...schedules };
+    let appliedStaffCount = 0;
+    let addedOffCellsCount = 0;
+    const summaryLines = [];
+
+    visibleStaff.forEach((stf) => {
+      if (!canEditScheduleForStaff(stf, nMonthPrefix + '-01')) return;
+      const carryDays = scheduleSummaryByStaff[stf.id]?.carryoverOffToNextMonth || 0;
+      if (carryDays <= 0) return;
+
+      const validNextDays = nDays.filter((d) => !isStaffHiddenOnDate(stf, d.dateStr));
+      const nextBaseRedDays = validNextDays.filter((d) => d.isRedDay).length;
+      const targetNextOffTotal = Math.min(validNextDays.length, nextBaseRedDays + carryDays);
+
+      let currentNextOff = 0;
+      validNextDays.forEach((d) => {
+        if (updatedSchedules[d.dateStr + '_' + stf.id] === '휴무') {
+          currentNextOff += 1;
+        }
+      });
+
+      const needToAdd = Math.max(0, targetNextOffTotal - currentNextOff);
+      if (needToAdd <= 0) return;
+
+      let addedForStaff = 0;
+      // 익월의 토·일·공휴일 중 빈칸 -> 평일 빈칸 -> 근무일 순으로 부족한 휴무만큼 채움
+      const candidateOrder = [
+        ...validNextDays.filter((d) => d.isRedDay && !updatedSchedules[d.dateStr + '_' + stf.id]),
+        ...validNextDays.filter((d) => !d.isRedDay && !updatedSchedules[d.dateStr + '_' + stf.id]),
+        ...validNextDays.filter((d) => isWorkCode(updatedSchedules[d.dateStr + '_' + stf.id]))
+      ];
+
+      for (const d of candidateOrder) {
+        if (addedForStaff >= needToAdd) break;
+        const key = d.dateStr + '_' + stf.id;
+        if (updatedSchedules[key] === '휴무' || updatedSchedules[key] === '연차' || updatedSchedules[key] === '반차') {
+          continue;
+        }
+        updatedSchedules[key] = '휴무';
+        addedForStaff += 1;
+        addedOffCellsCount += 1;
+      }
+
+      if (addedForStaff > 0) {
+        appliedStaffCount += 1;
+        summaryLines.push(stf.name + '(+' + addedForStaff + '일)');
+      }
+    });
+
+    if (addedOffCellsCount === 0) {
+      alert('익월(' + nYear + '년 ' + (nMonth + 1) + '월)에 추가 반영할 이월휴무 대상이 없거나 이미 목표 휴무일수가 충족되어 있습니다.');
+      return;
+    }
+
+    setSchedules(updatedSchedules);
+    saveToCloud({ schedules: updatedSchedules });
+    alert(
+      nYear +
+        '년 ' +
+        (nMonth + 1) +
+        '월 스케줄에 이월휴무가 반영되었습니다.\n대상: ' +
+        summaryLines.join(', ')
+    );
+    setCurrentDate(new Date(nYear, nMonth, 1));
+  };
 
   const monthWorkDaysByStaffId = useMemo(() => {
     const counts = {};
@@ -1835,7 +2035,7 @@ export default function App() {
       ...daysInMonth.map(() => '')
     ];
 
-    const filterLabel = isAdmin
+    const filterLabel = canViewAllStores
       ? selectedStoreId === 'ALL'
         ? '전체매장'
         : stores.find((s) => s.id === selectedStoreId)?.name || '매장'
@@ -2019,11 +2219,15 @@ export default function App() {
       '직책',
       '잔여연차',
       ...daysInMonth.map((d) => d.day + '일(' + d.dayName + ')'),
+      '기준근무일(평일)',
       '근무날수',
       '연장(+)',
+      '기준휴무일(토일공휴일)',
       '휴무날수',
+      '전월이월휴무',
       '연차 사용수',
-      '조별 근무일수'
+      '조별 근무일수',
+      '이월휴무(익월)'
     ];
     const rows = visibleStaff.map((stf) => {
       const stName = stores.find((s) => s.id === stf.storeId)?.name || '미지정';
@@ -2032,11 +2236,15 @@ export default function App() {
         isStaffHiddenOnDate(stf, d.dateStr) ? '' : schedules[d.dateStr + '_' + stf.id] || ''
       );
       const sum = scheduleSummaryByStaff[stf.id] || {
+        baseStandardWorkDays: monthWeekdayCount,
         workDays: 0,
         overtimeDays: 0,
+        baseStandardOffDays: monthRedDayCount,
         offDays: 0,
+        prevCarryoverOff: 0,
         leaveUsed: 0,
-        groupBreakdownText: '-'
+        groupBreakdownText: '-',
+        carryoverOffToNextMonth: 0
       };
       return [
         stName,
@@ -2044,14 +2252,18 @@ export default function App() {
         stf.role,
         rem,
         ...dayCells,
+        sum.baseStandardWorkDays,
         sum.workDays,
         sum.overtimeDays,
+        sum.baseStandardOffDays,
         sum.offDays,
+        sum.prevCarryoverOff,
         sum.leaveUsed,
-        sum.groupBreakdownText
+        sum.groupBreakdownText,
+        sum.carryoverOffToNextMonth
       ];
     });
-    const filterLabel = isAdmin
+    const filterLabel = canViewAllStores
       ? selectedStoreId === 'ALL'
         ? '전체매장'
         : stores.find((s) => s.id === selectedStoreId)?.name || '매장'
@@ -2078,13 +2290,13 @@ export default function App() {
   }, [salesRecords, stores, currentMonthPrefix]);
 
   const targetStoresForDailyMatrix = useMemo(() => {
-    if (isAdmin) {
+    if (canViewAllStores) {
       return selectedStoreId === 'ALL'
         ? stores
         : stores.filter((st) => st.id === selectedStoreId);
     }
     return stores.filter((st) => st.id === activeStaffProfile?.storeId);
-  }, [isAdmin, selectedStoreId, stores, activeStaffProfile]);
+  }, [canViewAllStores, selectedStoreId, stores, activeStaffProfile]);
 
   const dailyStoreMatrix = useMemo(() => {
     const storeTotals = {};
@@ -2168,7 +2380,7 @@ export default function App() {
       dailyStoreMatrix.grandTotalAmount,
       dailyStoreMatrix.grandTotalQuantity
     ]);
-    const filterLabel = isAdmin
+    const filterLabel = canViewAllStores
       ? selectedStoreId === 'ALL'
         ? '전체매장'
         : stores.find((s) => s.id === selectedStoreId)?.name || '매장'
@@ -2235,7 +2447,7 @@ export default function App() {
       .filter((item) => {
         const hasAnyActivity = item.workDaysCount > 0 || item.totalAllocated > 0;
         if (item.staff.status === 'RESIGNED' && !hasAnyActivity) return false;
-        if (isAdmin) {
+        if (canViewAllStores) {
           return selectedStoreId === 'ALL' || item.staff.storeId === selectedStoreId;
         }
         return item.staff.storeId === activeStaffProfile?.storeId;
@@ -2260,7 +2472,7 @@ export default function App() {
           groupAverages
         };
       });
-  }, [salesRecords, schedules, staffList, stores, currentMonthPrefix, isAdmin, selectedStoreId, activeStaffProfile]);
+  }, [salesRecords, schedules, staffList, stores, currentMonthPrefix, canViewAllStores, selectedStoreId, activeStaffProfile]);
 
   const getSortValue = (row, field) => {
     if (field === 'staffName') return row.staffName || '';
@@ -2340,7 +2552,7 @@ export default function App() {
       row.groupAverages['C조'] !== null ? row.groupAverages['C조'] : '',
       row.groupAverages['F조'] !== null ? row.groupAverages['F조'] : ''
     ]);
-    const filterLabel = isAdmin
+    const filterLabel = canViewAllStores
       ? selectedStoreId === 'ALL'
         ? '전체매장'
         : stores.find((s) => s.id === selectedStoreId)?.name || '매장'
@@ -2348,7 +2560,7 @@ export default function App() {
     triggerCsvDownload('사원별_배분집계_' + currentMonthPrefix + '_' + filterLabel + '.csv', headers, rows);
   };
 
-  const effectiveAutoStoreId = isAdmin
+  const effectiveAutoStoreId = canViewAllStores
     ? autoTargetStoreId || stores[0]?.id || 'store_1'
     : activeStaffProfile?.storeId || stores[0]?.id || 'store_1';
 
@@ -2510,7 +2722,8 @@ export default function App() {
     autoStoreStaff.forEach((stf, idx) => {
       const validDays = daysInMonth.filter((d) => !isStaffHiddenOnDate(stf, d.dateStr));
       const validRedDays = validDays.filter((d) => d.isRedDay).length;
-      targetOffByStaff[stf.id] = Math.min(validRedDays, validDays.length);
+      const prevCarry = prevMonthCarryoverByStaff[stf.id] || 0;
+      targetOffByStaff[stf.id] = Math.min(validRedDays + prevCarry, validDays.length);
 
       offCountByStaff[stf.id] = 0;
       workCountByStaff[stf.id] = 0;
@@ -2724,9 +2937,9 @@ export default function App() {
         year +
         '년 ' +
         (month + 1) +
-        '월 추천 스케줄(최대 3일 연속 근무 제한 준수 · 토·일·공휴일 ' +
+        '월 추천 스케줄(기준 휴무 ' +
         monthRedDayCount +
-        '일 기준 휴무 제안 완료)이 생성되었습니다.'
+        '일 + 전월 이월휴무 반영 · 최대 3일 연속 근무 제한 준수)이 생성되었습니다.'
     );
   };
 
@@ -2764,11 +2977,11 @@ export default function App() {
         return;
       }
       if (approval.status === 'APPROVED') {
-        alert('이미 관리자 승인이 완료된 스케줄입니다.');
+        alert('이미 승인이 완료된 스케줄입니다.');
         return;
       }
       if (approval.status === 'PENDING') {
-        alert('현재 관리자 승인 심사 중입니다.');
+        alert('현재 승인 심사 중입니다.');
         return;
       }
     }
@@ -2832,7 +3045,7 @@ export default function App() {
   const leaveOverviewRows = useMemo(() => {
     return staffList
       .filter((stf) => {
-        if (isAdmin) {
+        if (canViewAllStores) {
           return selectedStoreId === 'ALL' || stf.storeId === selectedStoreId;
         }
         return stf.storeId === activeStaffProfile?.storeId;
@@ -2851,7 +3064,7 @@ export default function App() {
           ...summary
         };
       });
-  }, [staffList, stores, isAdmin, selectedStoreId, activeStaffProfile, leaveSummaryByStaff]);
+  }, [staffList, stores, canViewAllStores, selectedStoreId, activeStaffProfile, leaveSummaryByStaff]);
 
   if (!currentUser) {
     return (
@@ -2960,7 +3173,7 @@ export default function App() {
                   </div>
                 </div>
                 <div className="rounded-xl bg-indigo-50 border border-indigo-100 p-3 text-xs text-indigo-800">
-                  관리자 계정은 PIN 대신 개별 비밀번호로 인증됩니다. 마스터와 일반 관리자 비밀번호는 각각 별도로 관리됩니다.
+                  관리자 계정은 PIN 대신 개별 비밀번호로 인증됩니다. 로그인 후 설정 탭에서 본인 비밀번호를 변경할 수 있습니다.
                 </div>
               </div>
             )}
@@ -2980,7 +3193,7 @@ export default function App() {
 
   const pendingLeavesCount = leaveRequests.filter((r) => r.status === '대기').length;
   const pendingSchedulesCount = stores.filter((st) => isStoreMonthPending(st.id)).length;
-  const currentFilterStoreId = isAdmin ? selectedStoreId : activeStaffProfile?.storeId;
+  const currentFilterStoreId = canViewAllStores ? selectedStoreId : activeStaffProfile?.storeId;
   const currentApprovalInfo =
     currentFilterStoreId && currentFilterStoreId !== 'ALL'
       ? getStoreApprovalInfo(currentFilterStoreId)
@@ -2990,6 +3203,11 @@ export default function App() {
   const currentStorePending = currentStoreStatus === 'PENDING';
   const currentStoreRejected = currentStoreStatus === 'REJECTED';
   const activeRemainLeave = leaveSummaryByStaff[activeStaffProfile?.id]?.remaining ?? activeStaffProfile?.annualLeave ?? 0;
+
+  const totalCarryoverOffInView = visibleStaff.reduce(
+    (sum, stf) => sum + (scheduleSummaryByStaff[stf.id]?.carryoverOffToNextMonth || 0),
+    0
+  );
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 pb-20">
@@ -3032,7 +3250,7 @@ export default function App() {
               : 'px-4 py-2.5 text-xs sm:text-sm font-semibold border-b-2 border-transparent text-slate-400 whitespace-nowrap flex items-center gap-1.5'}
           >
             <CalendarIcon className="w-4 h-4" />근무 스케줄
-            {isAdmin && pendingSchedulesCount > 0 && (
+            {canApproveSchedules && pendingSchedulesCount > 0 && (
               <span className="ml-1 px-1.5 py-0.5 text-[10px] rounded-full bg-amber-500 text-slate-950 font-bold">{pendingSchedulesCount}</span>
             )}
           </button>
@@ -3095,7 +3313,12 @@ export default function App() {
               ? 'px-4 py-2.5 text-xs sm:text-sm font-semibold border-b-2 border-indigo-400 text-white whitespace-nowrap flex items-center gap-1.5'
               : 'px-4 py-2.5 text-xs sm:text-sm font-semibold border-b-2 border-transparent text-slate-400 whitespace-nowrap flex items-center gap-1.5'}
           >
-            <KeyRound className="w-4 h-4" />{isAdmin ? '관리자 · 직원 · 연차 · 계정' : '내 PIN 변경'}
+            <KeyRound className="w-4 h-4" />
+            {isMasterAdmin
+              ? '관리자 · 직원 · 연차 · 계정'
+              : isSubAdmin
+              ? '내 계정 · 비밀번호'
+              : '내 PIN 변경'}
           </button>
         </nav>
       </header>
@@ -3110,8 +3333,11 @@ export default function App() {
             <button onClick={() => setCurrentDate(new Date(year, month + 1, 1))} className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100">
               <ChevronRight className="w-4 h-4" />
             </button>
+            <span className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-semibold hidden sm:inline-block">
+              기준 근무(평일) <strong className="text-indigo-700">{monthWeekdayCount}일</strong> · 기준 휴무(토·일·공휴일) <strong className="text-rose-600">{monthRedDayCount}일</strong>
+            </span>
           </div>
-          {isAdmin && (
+          {canViewAllStores && (
             <div className="flex items-center gap-2">
               <span className="text-xs font-semibold text-slate-500">지점 필터:</span>
               <select
@@ -3139,6 +3365,9 @@ export default function App() {
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="font-bold text-base">월간 근무 스케줄표 (A조 · B조 · C조 · F조 · 연장+)</h2>
+                  <span className="text-[11px] px-2.5 py-0.5 rounded-full font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                    기준 근무 {monthWeekdayCount}일 / 기준 휴무 {monthRedDayCount}일
+                  </span>
                   {currentFilterStoreId && currentFilterStoreId !== 'ALL' && (
                     <span className={currentStoreApproved
                       ? 'text-[11px] px-2.5 py-0.5 rounded-full font-bold bg-emerald-100 text-emerald-800 inline-flex items-center gap-1'
@@ -3149,9 +3378,9 @@ export default function App() {
                       : 'text-[11px] px-2.5 py-0.5 rounded-full font-bold bg-slate-100 text-slate-700 inline-flex items-center gap-1'}>
                       {currentStoreApproved ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
                       {currentStoreApproved
-                        ? '관리자 승인 완료'
+                        ? '승인 완료'
                         : currentStorePending
-                        ? '관리자 승인 대기 중'
+                        ? '승인 대기 중'
                         : currentStoreRejected
                         ? '수정요청(반려)됨'
                         : '작성 중'}
@@ -3159,7 +3388,7 @@ export default function App() {
                   )}
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  매장 전용 <strong>[양식 다운로드]</strong> 후 엑셀에서 근무표를 작성해 <strong>[엑셀(CSV) 업로드]</strong>로 일괄 반영할 수 있습니다.
+                  당월 기준 휴무일수({monthRedDayCount}일)보다 휴무일수가 적으면 맨 오른쪽 <strong>이월휴무</strong>에 표시되며, 익월 스케줄에 그만큼 휴무를 추가 반영할 수 있습니다.
                 </p>
                 {overStreakStaffNames.length > 0 && (
                   <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1 mt-1.5 font-medium">
@@ -3173,6 +3402,16 @@ export default function App() {
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {totalCarryoverOffInView > 0 && (isAdmin || isManager) && (
+                  <button
+                    type="button"
+                    onClick={handleApplyCarryoverOffToNextMonth}
+                    className="flex items-center gap-1.5 text-xs bg-rose-600 hover:bg-rose-700 text-white font-semibold px-3 py-2 rounded-lg shadow-sm"
+                  >
+                    <CalendarIcon className="w-3.5 h-3.5" />
+                    <span>이월휴무({totalCarryoverOffInView}일) 익월 스케줄 반영</span>
+                  </button>
+                )}
                 {(isManager || isAdmin) && (
                   <>
                     <button
@@ -3222,7 +3461,8 @@ export default function App() {
                     )}
                   </>
                 )}
-                {isAdmin && selectedStoreId !== 'ALL' && (
+                {/* 2. 관리자 및 TF팀장·슈퍼바이저 스케줄 승인 / 승인 해제 권한 */}
+                {canApproveSchedules && selectedStoreId !== 'ALL' && (
                   <div className="flex items-center gap-1.5">
                     {currentStoreStatus !== 'APPROVED' ? (
                       <button
@@ -3261,6 +3501,14 @@ export default function App() {
                 </button>
               </div>
             </div>
+
+            {canApproveSchedules && selectedStoreId === 'ALL' && (
+              <div className="px-4 py-2 bg-indigo-50/70 border-b border-indigo-100 text-xs text-indigo-900 flex items-center justify-between gap-2">
+                <span>
+                  상단 <strong>지점 필터</strong>에서 특정 매장을 선택하면 해당 매장의 <strong>[스케줄 승인] / [승인 해제]</strong>를 처리할 수 있습니다.
+                </span>
+              </div>
+            )}
 
             {scheduleImportFeedback && (
               <div className="px-4 py-3 bg-emerald-50 border-b border-emerald-200 text-xs text-emerald-950 flex items-start justify-between gap-3">
@@ -3305,7 +3553,7 @@ export default function App() {
               <table className="w-full border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-100 text-slate-700">
-                    <th className="sticky left-0 z-20 bg-slate-100 border-b border-r border-slate-200 px-3 py-2.5 text-left min-w-[160px]">
+                    <th className="sticky left-0 z-20 bg-slate-100 border-b border-r border-slate-200 px-3 py-2.5 text-left min-w-[165px]">
                       직원 (매장·잔여연차)
                     </th>
                     {daysInMonth.map((d) => {
@@ -3322,20 +3570,26 @@ export default function App() {
                         </th>
                       );
                     })}
-                    <th className="border-b border-r border-slate-200 px-2 py-2 text-center min-w-[62px] bg-indigo-50/80 text-indigo-900">
-                      근무날수
+                    <th className="border-b border-r border-slate-200 px-2 py-2 text-center min-w-[78px] bg-indigo-50/80 text-indigo-900">
+                      <div>근무날수</div>
+                      <div className="text-[10px] font-normal text-indigo-700">(기준 {monthWeekdayCount}일)</div>
                     </th>
                     <th className="border-b border-r border-slate-200 px-2 py-2 text-center min-w-[60px] bg-sky-100/80 text-sky-900">
                       연장(+)
                     </th>
-                    <th className="border-b border-r border-slate-200 px-2 py-2 text-center min-w-[62px] bg-slate-100 text-slate-800">
-                      휴무날수
+                    <th className="border-b border-r border-slate-200 px-2 py-2 text-center min-w-[82px] bg-slate-100 text-slate-800">
+                      <div>휴무날수</div>
+                      <div className="text-[10px] font-normal text-rose-600">(기준 {monthRedDayCount}일)</div>
                     </th>
                     <th className="border-b border-r border-slate-200 px-2 py-2 text-center min-w-[68px] bg-amber-50/80 text-amber-900">
                       연차 사용수
                     </th>
-                    <th className="border-b border-slate-200 px-2.5 py-2 text-left min-w-[130px] bg-purple-50/70 text-purple-950">
+                    <th className="border-b border-r border-slate-200 px-2.5 py-2 text-left min-w-[130px] bg-purple-50/70 text-purple-950">
                       조별 근무일수
+                    </th>
+                    <th className="border-b border-slate-200 px-2.5 py-2 text-center min-w-[82px] bg-rose-100/80 text-rose-950">
+                      <div>이월휴무</div>
+                      <div className="text-[10px] font-normal text-rose-700">(익월 반영)</div>
                     </th>
                   </tr>
                 </thead>
@@ -3344,12 +3598,17 @@ export default function App() {
                     const stName = stores.find((s) => s.id === stf.storeId)?.name || '';
                     const remLeave = leaveSummaryByStaff[stf.id]?.remaining ?? stf.annualLeave ?? 0;
                     const sum = scheduleSummaryByStaff[stf.id] || {
+                      baseStandardWorkDays: monthWeekdayCount,
                       workDays: 0,
                       overtimeDays: 0,
+                      baseStandardOffDays: monthRedDayCount,
                       offDays: 0,
+                      prevCarryoverOff: 0,
+                      recommendedOffDays: monthRedDayCount,
                       leaveUsed: 0,
                       maxStreak: 0,
-                      groupBreakdownText: '-'
+                      groupBreakdownText: '-',
+                      carryoverOffToNextMonth: 0
                     };
                     return (
                       <tr key={stf.id} className="hover:bg-slate-50/70">
@@ -3357,6 +3616,11 @@ export default function App() {
                           <div className="font-semibold text-slate-800 flex items-center gap-1.5 flex-wrap">
                             <span>{stf.name}</span>
                             <span className="text-[10px] font-normal text-slate-500">{stf.role}</span>
+                            {sum.prevCarryoverOff > 0 && (
+                              <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 font-bold">
+                                전월이월 +{sum.prevCarryoverOff}일
+                              </span>
+                            )}
                             {sum.maxStreak >= 4 && (
                               <span className="text-[10px] px-1.5 py-0.2 rounded bg-rose-100 text-rose-700 font-bold">
                                 {sum.maxStreak}연근
@@ -3404,20 +3668,35 @@ export default function App() {
                             </td>
                           );
                         })}
-                        <td className="border-b border-r border-slate-200 px-2 py-2 text-center font-bold text-indigo-700 bg-indigo-50/30">
-                          {sum.workDays}일
+                        <td className="border-b border-r border-slate-200 px-2 py-2 text-center bg-indigo-50/30">
+                          <div className="font-bold text-indigo-700">{sum.workDays}일</div>
+                          <div className="text-[10px] text-slate-400">/{sum.baseStandardWorkDays}일</div>
                         </td>
                         <td className="border-b border-r border-slate-200 px-2 py-2 text-center font-extrabold text-sky-800 bg-sky-50/50">
                           {sum.overtimeDays}일
                         </td>
-                        <td className="border-b border-r border-slate-200 px-2 py-2 text-center font-semibold text-slate-700 bg-slate-50/60">
-                          {sum.offDays}일
+                        <td className="border-b border-r border-slate-200 px-2 py-2 text-center bg-slate-50/60">
+                          <div className={sum.offDays < sum.recommendedOffDays ? 'font-bold text-rose-700' : 'font-semibold text-slate-700'}>
+                            {sum.offDays}일
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            /{sum.recommendedOffDays}일{sum.prevCarryoverOff > 0 ? '(이월포함)' : ''}
+                          </div>
                         </td>
                         <td className="border-b border-r border-slate-200 px-2 py-2 text-center font-bold text-amber-800 bg-amber-50/40">
                           {formatDays(sum.leaveUsed)}일
                         </td>
-                        <td className="border-b border-slate-200 px-2.5 py-2 text-left font-semibold text-purple-900 bg-purple-50/30 whitespace-nowrap">
+                        <td className="border-b border-r border-slate-200 px-2.5 py-2 text-left font-semibold text-purple-900 bg-purple-50/30 whitespace-nowrap">
                           {sum.groupBreakdownText}
+                        </td>
+                        <td className="border-b border-slate-200 px-2.5 py-2 text-center bg-rose-50/50">
+                          {sum.carryoverOffToNextMonth > 0 ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-rose-100 text-rose-800 border border-rose-300">
+                              +{sum.carryoverOffToNextMonth}일
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 font-semibold">0일</span>
+                          )}
                         </td>
                       </tr>
                     );
@@ -3453,8 +3732,8 @@ export default function App() {
                         </td>
                       );
                     })}
-                    <td colSpan={5} className="border-t-2 border-slate-300 px-2.5 py-2 text-left text-[11px] text-slate-600">
-                      인원별 합계 및 조별 근무일수 참조
+                    <td colSpan={6} className="border-t-2 border-slate-300 px-2.5 py-2 text-left text-[11px] text-slate-600">
+                      기준 휴무({monthRedDayCount}일) 미달 시 우측 <strong>이월휴무</strong>에 누적되어 익월 휴무에 반영 가능
                     </td>
                   </tr>
                 </tfoot>
@@ -3473,12 +3752,12 @@ export default function App() {
                     <span>{year}년 {month + 1}월 매장별 자동 스케줄표 추천</span>
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    <strong>최대 3일 연속 근무 제한(3일 근무 후 반드시 휴무 제안)</strong>을 지키며, 당월 토·일·공휴일({monthRedDayCount}일) 수만큼 <strong>휴무</strong>가 배정됩니다.
+                    <strong>최대 3일 연속 근무 제한(3일 근무 후 반드시 휴무 제안)</strong>을 지키며, 당월 토·일·공휴일({monthRedDayCount}일) + 전월 이월휴무만큼 <strong>휴무</strong>가 배정됩니다.
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {isAdmin ? (
+                  {canViewAllStores ? (
                     <select
                       value={effectiveAutoStoreId}
                       onChange={(e) => setAutoTargetStoreId(e.target.value)}
@@ -3533,7 +3812,7 @@ export default function App() {
               <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
                 <div className="p-4 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs text-slate-700 font-medium">
-                    <span className="font-bold text-indigo-700">{autoAnalysisMeta.storeName}</span> · 최대 연속근무: <span className="font-bold text-emerald-700">3일 제한 적용</span> · 토·일·공휴일 기준 휴무: <span className="font-bold">{autoAnalysisMeta.redDayCountInMonth}일</span>
+                    <span className="font-bold text-indigo-700">{autoAnalysisMeta.storeName}</span> · 최대 연속근무: <span className="font-bold text-emerald-700">3일 제한 적용</span> · 토·일·공휴일 기준 휴무: <span className="font-bold">{autoAnalysisMeta.redDayCountInMonth}일</span> (+전월 이월휴무 반영)
                   </div>
                   <div className="text-[11px] text-slate-500">
                     요일별 목표 출근: 일 {autoAnalysisMeta.weekdayTargetHeadcount[0]} · 월 {autoAnalysisMeta.weekdayTargetHeadcount[1]} · 화 {autoAnalysisMeta.weekdayTargetHeadcount[2]} · 수 {autoAnalysisMeta.weekdayTargetHeadcount[3]} · 목 {autoAnalysisMeta.weekdayTargetHeadcount[4]} · 금 {autoAnalysisMeta.weekdayTargetHeadcount[5]} · 토 {autoAnalysisMeta.weekdayTargetHeadcount[6]}
@@ -4417,6 +4696,62 @@ export default function App() {
             </div>
           ) : (
             <div className="space-y-6">
+              {/* 4. 일반 관리자 본인이 로그인한 후 자신의 비밀번호를 직접 변경하는 메뉴 */}
+              {isSubAdmin && (
+                <div className="max-w-md bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+                  <div>
+                    <h2 className="font-bold text-base flex items-center gap-2">
+                      <KeyRound className="w-4 h-4 text-indigo-600" />
+                      <span>내 관리자 비밀번호 변경</span>
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      현재 로그인한 계정(<strong>{adminDisplayName}</strong>)의 로그인 비밀번호를 변경합니다.
+                    </p>
+                  </div>
+                  <form onSubmit={handleSelfAdminPasswordChange} className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">현재 비밀번호</label>
+                      <input
+                        type="password"
+                        value={currentAdminOldPwInput}
+                        onChange={(e) => setCurrentAdminOldPwInput(e.target.value)}
+                        placeholder="현재 비밀번호 입력"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">새 비밀번호 (4자 이상)</label>
+                      <input
+                        type="password"
+                        value={currentAdminNewPwInput}
+                        onChange={(e) => setCurrentAdminNewPwInput(e.target.value)}
+                        placeholder="새 비밀번호 입력"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">새 비밀번호 확인</label>
+                      <input
+                        type="password"
+                        value={currentAdminConfirmPwInput}
+                        onChange={(e) => setCurrentAdminConfirmPwInput(e.target.value)}
+                        placeholder="새 비밀번호 다시 입력"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                        required
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 rounded-lg text-sm"
+                    >
+                      내 비밀번호 변경 저장
+                    </button>
+                  </form>
+                </div>
+              )}
+
               {isMasterAdmin && (
                 <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4426,7 +4761,7 @@ export default function App() {
                         <span>관리자 계정 생성 및 개별 비밀번호 관리 (마스터 전용)</span>
                       </h2>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        마스터 비밀번호와 일반 관리자 비밀번호는 각각 별도로 관리되며, 핀번호 대신 비밀번호로 로그인합니다.
+                        마스터 비밀번호와 일반 관리자 비밀번호는 각각 별도로 관리되며, 각 관리자가 직접 로그인 후 본인 비밀번호를 변경할 수도 있습니다.
                       </p>
                     </div>
                   </div>
@@ -4474,54 +4809,201 @@ export default function App() {
                       </thead>
                       <tbody>
                         <tr className="bg-indigo-50/40 font-semibold">
-                          <td className="border-b border-r border-slate-200 px-3 py-2 text-indigo-900">마스터</td>
+                          <td className="border-b border-r border-slate-200 px-3 py-2 text-indigo-800">MASTER</td>
                           <td className="border-b border-r border-slate-200 px-3 py-2">본사 마스터 관리자</td>
-                          <td className="border-b border-r border-slate-200 px-3 py-2 font-mono">master</td>
-                          <td className="border-b border-r border-slate-200 px-3 py-2 text-center">
-                            <form onSubmit={handleUpdateMasterPassword} className="inline-flex items-center gap-1.5">
+                          <td className="border-b border-r border-slate-200 px-3 py-2 font-mono text-slate-600">master</td>
+                          <td className="border-b border-r border-slate-200 px-3 py-2">
+                            <form onSubmit={handleUpdateMasterPassword} className="flex items-center justify-center gap-1.5">
                               <input
                                 type="password"
                                 value={newMasterPasswordInput}
                                 onChange={(e) => setNewMasterPasswordInput(e.target.value)}
                                 placeholder="새 마스터 비밀번호"
-                                className="border border-slate-300 rounded px-2 py-1 text-xs bg-white w-36"
+                                className="w-36 border border-slate-300 rounded px-2 py-1 text-xs bg-white"
                               />
                               <button
                                 type="submit"
-                                className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-900 text-white font-semibold"
+                                className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-semibold"
                               >
-                                마스터 비번 변경
+                                변경
                               </button>
                             </form>
                           </td>
-                          <td className="border-b border-slate-200 px-3 py-2 text-center text-slate-400">-</td>
+                          <td className="border-b border-slate-200 px-3 py-2 text-center text-slate-400">기본 계정</td>
                         </tr>
-                        {adminAccounts.map((adm) => {
-                          const label = adm.name + (adm.loginId ? ' (' + adm.loginId + ')' : '');
+                        {adminAccounts.map((adm) => (
+                          <tr key={adm.id} className="hover:bg-slate-50">
+                            <td className="border-b border-r border-slate-200 px-3 py-2 text-slate-600 font-semibold">ADMIN</td>
+                            <td className="border-b border-r border-slate-200 px-3 py-2 font-semibold">{adm.name}</td>
+                            <td className="border-b border-r border-slate-200 px-3 py-2 font-mono text-slate-600">{adm.loginId || '-'}</td>
+                            <td className="border-b border-r border-slate-200 px-3 py-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleChangeAdminAccountPassword(adm.id, adm.name)}
+                                className="px-2.5 py-1 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold"
+                              >
+                                비밀번호 초기화/변경
+                              </button>
+                            </td>
+                            <td className="border-b border-slate-200 px-3 py-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAdminAccount(adm.id, adm.name)}
+                                className="text-rose-600 hover:text-rose-800 inline-flex items-center gap-0.5 font-semibold"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" /><span>삭제</span>
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {isMasterAdmin && (
+                <>
+                  <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-bold text-base">7개 매장 및 34명 직원 명단 동기화</h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        신라면세점 T2(12명), 롯데월드타워(2명), 롯데부산(3명), 신라서울(5명), 신라T1(5명), 신세계명동(2명), 신세계T2(5명)
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleSyncDefaultRosterToCloud}
+                      className="flex items-center gap-1.5 text-xs bg-indigo-600 hover:bg-indigo-700 text-white font-semibold px-3.5 py-2 rounded-lg shadow-sm"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>7개 매장 · 34명 명단 클라우드 동기화</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h2 className="font-bold text-base">7개 매장 및 {year}년 {month + 1}월 목표매출 설정</h2>
+                        <span className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded">월별 개별 적용</span>
+                      </div>
+                      {stores.map((st) => (
+                        <div key={st.id} className="flex items-center gap-2">
+                          <input type="text" value={st.name} onChange={(e) => handleUpdateStore(st.id, 'name', e.target.value)} className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold" />
+                          <div className="flex items-center gap-1">
+                            <span className="text-xs text-slate-500">{month + 1}월 목표 $</span>
+                            <input type="number" min="0" step="1000" value={getStoreMonthlyTarget(st)} onChange={(e) => handleUpdateStore(st.id, 'targetSales', e.target.value)} className="w-28 rounded-lg border border-slate-300 px-2.5 py-2 text-sm text-right font-bold" />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+                      <h2 className="font-bold text-base">신규 직원 등록 (입사년월 기준 연차 자동계산)</h2>
+                      <form onSubmit={handleAddStaff} className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <input type="text" value={newStaffName} onChange={(e) => setNewStaffName(e.target.value)} placeholder="직원 성명" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        <select value={newStaffStore} onChange={(e) => setNewStaffStore(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+                          {stores.map((st) => (<option key={st.id} value={st.id}>{st.name}</option>))}
+                        </select>
+                        <select value={newStaffRole} onChange={(e) => setNewStaffRole(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+                          {ROLE_OPTIONS.map((roleOpt) => (
+                            <option key={roleOpt} value={roleOpt}>{roleOpt}</option>
+                          ))}
+                        </select>
+                        <input type="date" value={newStaffHireDate} onChange={(e) => handleHireDateInputChange(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        <input type="text" maxLength={4} value={newStaffPin} onChange={(e) => setNewStaffPin(e.target.value.replace(/\D/g, ''))} placeholder="초기 PIN 4자리" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        <input type="number" min="0" step="0.5" value={newStaffAnnualLeave} onChange={(e) => setNewStaffAnnualLeave(e.target.value)} placeholder="발생연차(일)" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        <button type="submit" className="sm:col-span-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg px-3 py-2 text-sm flex items-center justify-center gap-1"><Plus className="w-4 h-4" /><span>직원 추가</span></button>
+                      </form>
+                    </div>
+                  </div>
+
+                  <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm overflow-x-auto">
+                    <h2 className="font-bold text-base mb-3">전체 직원 명단 · 직책 · 입사년월 · 연차 · 퇴사 관리</h2>
+                    <table className="w-full border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-100 text-slate-700">
+                          <th className="border-b border-r border-slate-200 px-3 py-2 text-left">성명</th>
+                          <th className="border-b border-r border-slate-200 px-3 py-2 text-left">매장</th>
+                          <th className="border-b border-r border-slate-200 px-3 py-2 text-center">직책</th>
+                          <th className="border-b border-r border-slate-200 px-3 py-2 text-center">입사일(년월)</th>
+                          <th className="border-b border-r border-slate-200 px-3 py-2 text-center">발생연차(일)</th>
+                          <th className="border-b border-r border-slate-200 px-3 py-2 text-center">사용연차</th>
+                          <th className="border-b border-r border-slate-200 px-3 py-2 text-center">잔여연차</th>
+                          <th className="border-b border-r border-slate-200 px-3 py-2 text-center">상태 / 퇴사일</th>
+                          <th className="border-b border-slate-200 px-3 py-2 text-center">PIN · 관리</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {staffList.map((stf) => {
+                          const stName = stores.find((s) => s.id === stf.storeId)?.name || '미지정';
+                          const summary = leaveSummaryByStaff[stf.id] || { granted: 0, used: 0, remaining: 0, calcInfo: null };
                           return (
-                            <tr key={adm.id} className="hover:bg-slate-50">
-                              <td className="border-b border-r border-slate-200 px-3 py-2 text-slate-700 font-semibold">관리자</td>
-                              <td className="border-b border-r border-slate-200 px-3 py-2 font-semibold">{adm.name}</td>
-                              <td className="border-b border-r border-slate-200 px-3 py-2 font-mono text-slate-600">{adm.loginId || '-'}</td>
-                              <td className="border-b border-r border-slate-200 px-3 py-2 text-center text-slate-500">
-                                {adm.password ? '개별 비밀번호 설정됨' : '기존 PIN 호환'}
+                            <tr key={stf.id} className={stf.status === 'RESIGNED' ? 'bg-slate-100/70 text-slate-500' : 'hover:bg-slate-50'}>
+                              <td className="border-b border-r border-slate-200 px-3 py-2 font-semibold">{stf.name}</td>
+                              <td className="border-b border-r border-slate-200 px-3 py-2">{stName}</td>
+                              <td className="border-b border-r border-slate-200 px-3 py-2 text-center">
+                                <select
+                                  value={stf.role}
+                                  onChange={(e) => handleUpdateStaffRole(stf.id, e.target.value)}
+                                  className="border border-slate-300 rounded px-2 py-1 text-xs bg-white font-semibold"
+                                >
+                                  {ROLE_OPTIONS.map((roleOpt) => (
+                                    <option key={roleOpt} value={roleOpt}>{roleOpt}</option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td className="border-b border-r border-slate-200 px-3 py-2 text-center">
+                                <div className="flex items-center justify-center gap-1">
+                                  <input
+                                    type="date"
+                                    value={stf.hireDate || ''}
+                                    onChange={(e) => handleUpdateStaffHireDate(stf.id, e.target.value)}
+                                    className="border border-slate-300 rounded px-2 py-1 text-xs"
+                                  />
+                                  {summary.calcInfo && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleApplyAutoLeaveByHireDate(stf.id)}
+                                      className="px-1.5 py-1 rounded bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[10px] font-bold"
+                                      title="입사년월 기준 연차 자동적용"
+                                    >
+                                      자동({summary.calcInfo.earned}일)
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="border-b border-r border-slate-200 px-3 py-2 text-center">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.5"
+                                  value={summary.granted}
+                                  onChange={(e) => handleUpdateStaffLeaveDays(stf.id, e.target.value)}
+                                  className="w-16 border border-slate-300 rounded px-1.5 py-1 text-center font-semibold"
+                                />
+                              </td>
+                              <td className="border-b border-r border-slate-200 px-3 py-2 text-center text-amber-700 font-semibold">{formatDays(summary.used)}일</td>
+                              <td className="border-b border-r border-slate-200 px-3 py-2 text-center font-extrabold text-indigo-700">{formatDays(summary.remaining)}일</td>
+                              <td className="border-b border-r border-slate-200 px-3 py-2 text-center">
+                                {stf.status === 'RESIGNED' ? (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800">
+                                    퇴사 ({stf.resignedAt})
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">
+                                    재직
+                                  </span>
+                                )}
                               </td>
                               <td className="border-b border-slate-200 px-3 py-2 text-center">
-                                <div className="inline-flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleChangeAdminAccountPassword(adm.id, label)}
-                                    className="px-2.5 py-1 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold"
-                                  >
-                                    비번 변경
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteAdminAccount(adm.id, label)}
-                                    className="px-2.5 py-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold"
-                                  >
-                                    삭제
-                                  </button>
+                                <div className="flex items-center justify-center gap-2">
+                                  <button type="button" onClick={() => handleResetStaffPin(stf.id, stf.name)} className="text-indigo-600 hover:underline inline-flex items-center gap-0.5"><Edit3 className="w-3 h-3" /><span>PIN</span></button>
+                                  {stf.status === 'RESIGNED' ? (
+                                    <button type="button" onClick={() => handleReinstateStaff(stf.id, stf.name)} className="text-emerald-700 hover:underline font-semibold">복직</button>
+                                  ) : (
+                                    <button type="button" onClick={() => openResignModal(stf)} className="text-rose-600 hover:underline inline-flex items-center gap-0.5 font-semibold"><UserX className="w-3 h-3" /><span>퇴사처리</span></button>
+                                  )}
                                 </div>
                               </td>
                             </tr>
@@ -4530,184 +5012,51 @@ export default function App() {
                       </tbody>
                     </table>
                   </div>
-                </div>
+                </>
               )}
-
-              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="font-bold text-base">7개 매장 · 34명 직원 명단 클라우드 동기화</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    현재 등록된 실제 7개 매장 및 34명 직원 명단으로 클라우드 데이터를 최신화합니다.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSyncDefaultRosterToCloud}
-                  className="flex items-center gap-1.5 text-xs bg-indigo-600 hover:bg-indigo-700 text-white font-semibold px-4 py-2.5 rounded-lg shadow-sm"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>7개 매장 · 34명 직원 동기화</span>
-                </button>
-              </div>
-
-              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-                <h2 className="font-bold text-base mb-3">직원 추가 (입사년월 기준 연차 자동 계산)</h2>
-                <form onSubmit={handleAddStaff} className="grid grid-cols-1 sm:grid-cols-7 gap-2.5">
-                  <input type="text" value={newStaffName} onChange={(e) => setNewStaffName(e.target.value)} placeholder="성명" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-                  <select value={newStaffStore} onChange={(e) => setNewStaffStore(e.target.value)} className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm bg-white">
-                    {stores.map((st) => (<option key={st.id} value={st.id}>{st.name}</option>))}
-                  </select>
-                  <select value={newStaffRole} onChange={(e) => setNewStaffRole(e.target.value)} className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm bg-white">
-                    {ROLE_OPTIONS.map((r) => (<option key={r} value={r}>{r}</option>))}
-                  </select>
-                  <input type="date" value={newStaffHireDate} onChange={(e) => handleHireDateInputChange(e.target.value)} className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm" />
-                  <input type="number" step="0.5" min="0" value={newStaffAnnualLeave} onChange={(e) => setNewStaffAnnualLeave(e.target.value)} placeholder="연차일수" className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm" />
-                  <input type="text" maxLength={4} value={newStaffPin} onChange={(e) => setNewStaffPin(e.target.value.replace(/\D/g, ''))} placeholder="PIN 4자리" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-                  <button type="submit" className="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg px-3 py-2 text-sm flex items-center justify-center gap-1">
-                    <Plus className="w-4 h-4" /><span>추가</span>
-                  </button>
-                </form>
-              </div>
-
-              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm overflow-x-auto">
-                <h2 className="font-bold text-base mb-3">전체 직원 명단 및 연차/PIN 관리 ({staffList.length}명)</h2>
-                <table className="w-full border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-slate-100 text-slate-700">
-                      <th className="border-b border-r border-slate-200 px-3 py-2 text-left">성명</th>
-                      <th className="border-b border-r border-slate-200 px-3 py-2 text-left">매장</th>
-                      <th className="border-b border-r border-slate-200 px-3 py-2 text-left">직책</th>
-                      <th className="border-b border-r border-slate-200 px-3 py-2 text-center">입사일</th>
-                      <th className="border-b border-r border-slate-200 px-3 py-2 text-center">발생연차</th>
-                      <th className="border-b border-r border-slate-200 px-3 py-2 text-center">잔여연차</th>
-                      <th className="border-b border-r border-slate-200 px-3 py-2 text-center">퇴사일</th>
-                      <th className="border-b border-r border-slate-200 px-3 py-2 text-center">PIN</th>
-                      <th className="border-b border-slate-200 px-3 py-2 text-center">관리</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {staffList.map((stf) => {
-                      const stName = stores.find((s) => s.id === stf.storeId)?.name || '';
-                      const summary = leaveSummaryByStaff[stf.id] || { granted: 0, remaining: 0 };
-                      return (
-                        <tr key={stf.id} className={stf.status === 'RESIGNED' ? 'bg-slate-50 text-slate-400' : 'hover:bg-slate-50'}>
-                          <td className="border-b border-r border-slate-200 px-3 py-2 font-semibold">{stf.name}</td>
-                          <td className="border-b border-r border-slate-200 px-3 py-2">{stName}</td>
-                          <td className="border-b border-r border-slate-200 px-3 py-2">
-                            <select value={stf.role} onChange={(e) => handleUpdateStaffRole(stf.id, e.target.value)} className="border border-slate-200 rounded px-1.5 py-1 bg-white text-slate-800">
-                              {ROLE_OPTIONS.map((r) => (<option key={r} value={r}>{r}</option>))}
-                            </select>
-                          </td>
-                          <td className="border-b border-r border-slate-200 px-3 py-2 text-center">
-                            <input type="date" value={stf.hireDate || ''} onChange={(e) => handleUpdateStaffHireDate(stf.id, e.target.value)} className="border border-slate-200 rounded px-1.5 py-1 text-slate-800" />
-                          </td>
-                          <td className="border-b border-r border-slate-200 px-3 py-2 text-center">
-                            <input
-                              type="number"
-                              step="0.5"
-                              min="0"
-                              value={summary.granted}
-                              onChange={(e) => handleUpdateStaffLeaveDays(stf.id, e.target.value)}
-                              className="w-16 border border-slate-200 rounded px-1.5 py-1 text-center font-semibold text-slate-800"
-                            />
-                          </td>
-                          <td className="border-b border-r border-slate-200 px-3 py-2 text-center font-bold text-indigo-700">{formatDays(summary.remaining)}일</td>
-                          <td className="border-b border-r border-slate-200 px-3 py-2 text-center font-mono text-rose-700">
-                            {stf.status === 'RESIGNED' ? stf.resignedAt || '-' : '-'}
-                          </td>
-                          <td className="border-b border-r border-slate-200 px-3 py-2 text-center font-mono">{stf.pin}</td>
-                          <td className="border-b border-slate-200 px-3 py-2 text-center">
-                            <div className="inline-flex items-center gap-1">
-                              <button type="button" onClick={() => handleApplyAutoLeaveByHireDate(stf.id)} className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700">자동연차</button>
-                              <button type="button" onClick={() => handleResetStaffPin(stf.id, stf.name)} className="px-2 py-1 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700">PIN</button>
-                              {stf.status !== 'RESIGNED' ? (
-                                <button type="button" onClick={() => openResignModal(stf)} className="px-2 py-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-700">퇴사</button>
-                              ) : (
-                                <button type="button" onClick={() => handleReinstateStaff(stf.id, stf.name)} className="px-2 py-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700">복직</button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-                  <h2 className="font-bold text-base mb-1">매장명 및 {year}년 {month + 1}월 목표 매출(USD) 설정</h2>
-                  <p className="text-xs text-slate-500 mb-3">
-                    현재 선택된 <strong>{year}년 {month + 1}월</strong>의 목표 금액만 별도로 저장됩니다.
-                  </p>
-                  <div className="space-y-2.5">
-                    {stores.map((st) => (
-                      <div key={st.id} className="flex items-center gap-2">
-                        <input type="text" value={st.name} onChange={(e) => handleUpdateStore(st.id, 'name', e.target.value)} className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold" />
-                        <input type="number" value={getStoreMonthlyTarget(st)} onChange={(e) => handleUpdateStore(st.id, 'targetSales', e.target.value)} className="w-28 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-right font-semibold" />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-                  <h2 className="font-bold text-base">당월 데이터 초기화</h2>
-                  <p className="text-xs text-slate-500">
-                    관리자 계정 및 비밀번호 관리는 상단 <strong>관리자 계정 생성 및 개별 비밀번호 관리</strong>에서 진행해 주세요.
-                  </p>
-                  <div className="pt-2 border-t border-slate-200 flex flex-wrap gap-2">
-                    <button type="button" onClick={() => handleClearMonthData('schedule')} className="px-3 py-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold border border-rose-200">
-                      {year}년 {month + 1}월 스케줄 삭제
-                    </button>
-                    <button type="button" onClick={() => handleClearMonthData('sales')} className="px-3 py-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold border border-rose-200">
-                      {year}년 {month + 1}월 매출 삭제
-                    </button>
-                  </div>
-                </div>
-              </div>
             </div>
           )
         )}
       </main>
 
       {resignModalStaff && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleConfirmResignStaff}
-            className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 shadow-2xl p-5 space-y-4"
-          >
-            <h3 className="font-bold text-base text-slate-900">
-              {resignModalStaff.name} 님 퇴사 처리
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-4">
+            <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
+              <UserX className="w-5 h-5 text-rose-600" />
+              <span>{resignModalStaff.name} 직원 퇴사 처리</span>
             </h3>
-            <p className="text-xs text-slate-500">
-              입력한 <strong>퇴사일 다음 날</strong>부터 스케줄표 및 자동 스케줄에서 표시되지 않습니다.
+            <p className="text-xs text-slate-600 leading-relaxed">
+              퇴사일을 입력하면 <strong>퇴사일 당일까지의 스케줄 및 매출 배분 기록은 그대로 보존</strong>되며, 퇴사일 이후 스케줄은 비워지고 퇴사일 다음 달 스케줄표부터 명단에서 제외됩니다.
             </p>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">퇴사 날짜 선택</label>
-              <input
-                type="date"
-                value={resignDateInput}
-                onChange={(e) => setResignDateInput(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold"
-                required
-              />
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setResignModalStaff(null)}
-                className="px-3.5 py-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-              >
-                취소
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-xs font-semibold text-white"
-              >
-                퇴사 확정
-              </button>
-            </div>
-          </form>
+            <form onSubmit={handleConfirmResignStaff} className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">퇴사일 (마지막 근무일)</label>
+                <input
+                  type="date"
+                  value={resignDateInput}
+                  onChange={(e) => setResignDateInput(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setResignModalStaff(null)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  취소
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
+                >
+                  퇴사 확정
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>
