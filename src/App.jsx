@@ -150,6 +150,8 @@ const INS_RATES_2026 = {
 
 const roundTenWon = (num) => Math.round((Number(num) || 0) / 10) * 10;
 
+// 월급제(자사 정규직/코웍): 월 환산액(연봉/12) 안에 식대 20만원이 포함됨 (예: 연봉 4,200만 -> 월 350만 = 기본급 330만 + 식대 20만)
+// 일용직(DAILY): 식대 0원 (일당 × 근무일수 전액 기본급)
 const calculateLaborRow = ({
   affiliation = 'REGULAR', // 'REGULAR' | 'COWORK' | 'DAILY'
   employmentType = 'REGULAR', // 'REGULAR' | 'DAILY'
@@ -163,16 +165,23 @@ const calculateLaborRow = ({
 }) => {
   const safeBonus = Math.max(0, Number(bonus) || 0);
   const safeAirport = Math.max(0, Number(airportAllowance) || 0);
-  const safeMeal = Math.max(0, Number(mealAllowance) || 0);
-  const safeNonTaxLimit = Math.max(0, Number(nonTaxMealLimit) || 0);
+  const isDaily = affiliation === 'DAILY' || employmentType === 'DAILY';
 
-  const basePay =
-    employmentType === 'DAILY'
-      ? Math.round((Number(dailyWage) || 0) * Math.max(0, Number(workDays) || 0))
-      : Math.round((Number(annualSalary) || 0) / 12);
+  let basePay = 0;
+  let mealPay = 0;
 
-  const grossPay = basePay + safeBonus + safeAirport + safeMeal;
-  const nonTaxMealDeducted = Math.min(safeMeal, safeNonTaxLimit);
+  if (isDaily) {
+    basePay = Math.round((Number(dailyWage) || 0) * Math.max(0, Number(workDays) || 0));
+    mealPay = 0;
+  } else {
+    const monthlyContractTotal = Math.round((Number(annualSalary) || 0) / 12);
+    const configuredMeal = Math.max(0, Number(mealAllowance) || 0);
+    mealPay = Math.min(configuredMeal, monthlyContractTotal);
+    basePay = Math.max(0, monthlyContractTotal - mealPay);
+  }
+
+  const grossPay = basePay + mealPay + safeBonus + safeAirport;
+  const nonTaxMealDeducted = isDaily ? 0 : Math.min(mealPay, Math.max(0, Number(nonTaxMealLimit) || 0));
   const taxableBase = Math.max(0, grossPay - nonTaxMealDeducted);
 
   const npsEmp = roundTenWon(taxableBase * INS_RATES_2026.npsEmp);
@@ -205,7 +214,7 @@ const calculateLaborRow = ({
 
   return {
     basePay,
-    mealPay: safeMeal,
+    mealPay,
     bonusPay: safeBonus,
     airportPay: safeAirport,
     grossPay,
@@ -1280,7 +1289,7 @@ export default function App() {
       workDays: Math.max(0, Number(newDailyWorkDays) || 0),
       bonus: Math.max(0, Number(newDailyBonus) || 0),
       airportAllowance: Math.max(0, Number(newDailyAirport) || 0),
-      mealAllowance: MEAL_NON_TAX_DEFAULT
+      mealAllowance: isDailyType ? 0 : MEAL_NON_TAX_DEFAULT
     };
     const updated = [...dailyWorkers, worker];
     setDailyWorkers(updated);
@@ -1300,7 +1309,8 @@ export default function App() {
           ...w,
           affiliation: rawVal,
           employmentType: nextEmp,
-          annualSalary: nextEmp === 'REGULAR' ? (w.annualSalary || 36000000) : w.annualSalary
+          annualSalary: nextEmp === 'REGULAR' ? (w.annualSalary || 36000000) : w.annualSalary,
+          mealAllowance: nextEmp === 'DAILY' ? 0 : MEAL_NON_TAX_DEFAULT
         };
       }
       return { ...w, [field]: Math.max(0, Number(rawVal) || 0) };
@@ -1413,7 +1423,7 @@ export default function App() {
     return counts;
   }, [staffList, daysInMonth, schedules]);
 
-  // 마스터 관리자용 매장별·월별 인건비 예측 계산(자사 정규직 · 코웍 6% 수수료 · 일용직)
+  // 마스터 관리자용 매장별·월별 인건비 예측 계산(월급제: 기본급에 식대 20만 포함 분리 / 일용직: 식대 0원 / 코웍: 총 비용 6% 수수료)
   const laborForecastByStore = useMemo(() => {
     const targetStores =
       selectedStoreId === 'ALL'
@@ -1452,7 +1462,11 @@ export default function App() {
             ? Number(monthOv.airportAllowance)
             : Number(baseCfg.airportAllowance) || 0;
         const mealAllowance =
-          baseCfg.mealAllowance !== undefined ? Number(baseCfg.mealAllowance) : MEAL_NON_TAX_DEFAULT;
+          affiliation === 'DAILY'
+            ? 0
+            : baseCfg.mealAllowance !== undefined
+            ? Number(baseCfg.mealAllowance)
+            : MEAL_NON_TAX_DEFAULT;
 
         const calc = calculateLaborRow({
           affiliation,
@@ -1495,7 +1509,7 @@ export default function App() {
             workDays: dw.workDays,
             bonus: dw.bonus,
             airportAllowance: dw.airportAllowance,
-            mealAllowance: dw.mealAllowance ?? MEAL_NON_TAX_DEFAULT,
+            mealAllowance: affiliation === 'DAILY' ? 0 : (dw.mealAllowance ?? MEAL_NON_TAX_DEFAULT),
             nonTaxMealLimit: MEAL_NON_TAX_DEFAULT
           });
           return {
@@ -1588,8 +1602,8 @@ export default function App() {
       '소속',
       '성명',
       '직책',
-      '기본급',
-      '식대(비과세20만)',
+      '기본급(식대제외)',
+      '식대(기본급포함·비과세20만)',
       '상여',
       '공항수당',
       '지급액계',
@@ -3732,7 +3746,7 @@ export default function App() {
                     <span>{year}년 {month + 1}월 매장별 판매사원 인건비 예측 (마스터 전용)</span>
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    식대 비과세 <strong>₩200,000</strong> 자동 적용 · 2026년 4대보험(근로자·사업주·산재) 자동 산출 · <strong>코웍(COWORK)</strong> 소속은 총 비용에 <strong>6% 수수료</strong> 자동 합산
+                    월급제(자사 정규직·코웍): <strong>연봉÷12 금액 중 ₩200,000을 비과세 식대로 분리</strong>(예: 연봉 4,200만 → 기본급 330만 + 식대 20만) · <strong>일용직: 식대 ₩0</strong> · <strong>코웍(COWORK): 총 비용 6% 수수료 합산</strong>
                   </p>
                 </div>
                 <button
@@ -3751,7 +3765,7 @@ export default function App() {
                   <div className="text-sm font-extrabold text-slate-900 mt-1">{formatKrw(grandLaborTotals.basePay)}</div>
                 </div>
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                  <div className="text-[11px] text-slate-500 font-semibold">식대 합계(비과세20만)</div>
+                  <div className="text-[11px] text-slate-500 font-semibold">식대 합계(기본급포함)</div>
                   <div className="text-sm font-extrabold text-slate-900 mt-1">{formatKrw(grandLaborTotals.mealPay)}</div>
                 </div>
                 <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3">
@@ -3778,7 +3792,7 @@ export default function App() {
             </div>
 
             <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-              <h3 className="font-bold text-sm mb-3">추가 인원 등록 (일용직 / 코웍 6% 수수료 대상)</h3>
+              <h3 className="font-bold text-sm mb-3">추가 인원 등록 (일용직: 식대 미적용 / 코웍: 6% 수수료 적용)</h3>
               <form onSubmit={handleAddDailyWorker} className="grid grid-cols-1 sm:grid-cols-8 gap-2.5">
                 <input
                   type="text"
@@ -3801,7 +3815,7 @@ export default function App() {
                   onChange={(e) => setNewDailyAffiliation(e.target.value)}
                   className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white font-semibold"
                 >
-                  <option value="DAILY">일용직</option>
+                  <option value="DAILY">일용직(식대없음)</option>
                   <option value="COWORK">코웍(6%)</option>
                 </select>
                 <input
@@ -3875,7 +3889,7 @@ export default function App() {
                         <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[95px]">상여</th>
                         <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[95px]">공항수당</th>
                         <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[100px] bg-slate-50">기본급</th>
-                        <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[95px] bg-slate-50">식대</th>
+                        <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[95px] bg-slate-50">식대(포함)</th>
                         <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[105px] bg-indigo-50/70 text-indigo-950">지급액계</th>
                         <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[110px] bg-amber-50/70 text-amber-950">4대보험 및 세금</th>
                         <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[105px] bg-slate-50">차인지급액</th>
@@ -3925,7 +3939,7 @@ export default function App() {
                                 value={r.annualSalary}
                                 onChange={(e) => handleUpdateLaborConfig(r.id, 'annualSalary', e.target.value)}
                                 className="w-24 border border-slate-200 rounded px-1.5 py-1 text-right font-semibold"
-                                title="연봉"
+                                title="연봉(식대 20만 포함)"
                               />
                             )}
                           </td>
