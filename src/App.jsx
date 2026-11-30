@@ -134,22 +134,24 @@ const SHIFT_TYPES = [
   { code: '반차', label: '반차', color: 'bg-emerald-100 text-emerald-800 border-emerald-200', isWork: false }
 ];
 
-// 2026년 4대보험 요율 및 비과세 식대 기준
+// 2026년 4대보험 요율 및 비과세 식대 · 코웍 수수료 기준
 const MEAL_NON_TAX_DEFAULT = 200000;
+const COWORK_FEE_RATE = 0.06; // 코웍 아웃소싱 총 비용 대비 6% 수수료
 const INS_RATES_2026 = {
-  npsEmp: 0.0475,       // 국민연금 근로자 4.75% (전체 9.5%)
-  nhicEmp: 0.03595,     // 건강보험 근로자 3.595% (전체 7.19%)
-  ltcRatioOfNhic: 0.1314, // 장기요양보험 건강보험의 13.14% (실효 약 0.4724% / 전체 0.9448%)
-  eiEmp: 0.009,         // 고용보험 실업급여 근로자 0.9%
-  npsCo: 0.0475,        // 국민연금 회사 4.75%
-  nhicCo: 0.03595,      // 건강보험 회사 3.595%
-  eiCo: 0.009,          // 고용보험 실업급여 회사 0.9%
-  wciCo: 0.0147         // 산재보험 회사 부담(산업평균 약 1.47%)
+  npsEmp: 0.0475,
+  nhicEmp: 0.03595,
+  ltcRatioOfNhic: 0.1314,
+  eiEmp: 0.009,
+  npsCo: 0.0475,
+  nhicCo: 0.03595,
+  eiCo: 0.009,
+  wciCo: 0.0147
 };
 
 const roundTenWon = (num) => Math.round((Number(num) || 0) / 10) * 10;
 
 const calculateLaborRow = ({
+  affiliation = 'REGULAR', // 'REGULAR' | 'COWORK' | 'DAILY'
   employmentType = 'REGULAR', // 'REGULAR' | 'DAILY'
   annualSalary = 0,
   dailyWage = 0,
@@ -178,7 +180,6 @@ const calculateLaborRow = ({
   const ltcEmp = roundTenWon(nhicEmp * INS_RATES_2026.ltcRatioOfNhic);
   const eiEmp = roundTenWon(taxableBase * INS_RATES_2026.eiEmp);
 
-  // 간이세액표 근사치(근로소득세 + 지방소득세 10%)
   const estIncomeTax =
     taxableBase > 1500000
       ? roundTenWon((taxableBase - 1500000) * 0.045)
@@ -188,7 +189,6 @@ const calculateLaborRow = ({
   const insuranceAndTaxTotal = npsEmp + nhicEmp + ltcEmp + eiEmp + estIncomeTax + estLocalTax;
   const netPay = grossPay - insuranceAndTaxTotal;
 
-  // 사업주 부담 4대보험(국민연금+건강보험+장기요양+고용보험+산재보험) + 지급액계 = 4대보험 총 인건비
   const npsCo = roundTenWon(taxableBase * INS_RATES_2026.npsCo);
   const nhicCo = roundTenWon(taxableBase * INS_RATES_2026.nhicCo);
   const ltcCo = roundTenWon(nhicCo * INS_RATES_2026.ltcRatioOfNhic);
@@ -197,6 +197,11 @@ const calculateLaborRow = ({
   const employerInsuranceTotal = npsCo + nhicCo + ltcCo + eiCo + wciCo;
 
   const totalLaborCostWithInsurance = grossPay + employerInsuranceTotal;
+  const coworkFee =
+    affiliation === 'COWORK'
+      ? Math.round(totalLaborCostWithInsurance * COWORK_FEE_RATE)
+      : 0;
+  const finalTotalCost = totalLaborCostWithInsurance + coworkFee;
 
   return {
     basePay,
@@ -215,7 +220,9 @@ const calculateLaborRow = ({
     insuranceAndTaxTotal,
     netPay,
     employerInsuranceTotal,
-    totalLaborCostWithInsurance
+    totalLaborCostWithInsurance,
+    coworkFee,
+    finalTotalCost
   };
 };
 
@@ -383,12 +390,13 @@ export default function App() {
 
   // 마스터 관리자 인건비 예측 초기 셋팅 상태 (staffId -> 설정값)
   const [laborConfigs, setLaborConfigs] = useState({});
-  // 월별 오버라이드 (YYYY-MM_staffId -> { bonus, airportAllowance, dailyWage, workDaysOverride, annualSalary })
+  // 월별 오버라이드 (YYYY-MM_staffId -> { bonus, airportAllowance, dailyWage, workDays, annualSalary })
   const [monthlyLaborOverrides, setMonthlyLaborOverrides] = useState({});
-  // 일용직 추가 인원 목록 ({ id, name, storeId, dailyWage, bonus, airportAllowance, mealAllowance, workDays })
+  // 일용직/추가 인원 목록 ({ id, name, storeId, affiliation, dailyWage, bonus, airportAllowance, mealAllowance, workDays })
   const [dailyWorkers, setDailyWorkers] = useState([]);
   const [newDailyName, setNewDailyName] = useState('');
   const [newDailyStoreId, setNewDailyStoreId] = useState('store_1');
+  const [newDailyAffiliation, setNewDailyAffiliation] = useState('DAILY');
   const [newDailyWage, setNewDailyWage] = useState('120000');
   const [newDailyWorkDays, setNewDailyWorkDays] = useState('10');
   const [newDailyBonus, setNewDailyBonus] = useState('0');
@@ -1200,10 +1208,10 @@ export default function App() {
     saveToCloud({ stores: updated });
   };
 
-  // 인건비 예측 초기 셋팅 수정 핸들러
+  // 인건비 예측 초기 셋팅 수정 핸들러 (소속: REGULAR | COWORK | DAILY)
   const handleUpdateLaborConfig = (staffId, field, rawVal) => {
-    const numVal = Math.max(0, Number(String(rawVal).replace(/,/g, '')) || 0);
     const prev = laborConfigs[staffId] || {
+      affiliation: 'REGULAR',
       employmentType: 'REGULAR',
       annualSalary: 36000000,
       dailyWage: 110000,
@@ -1211,12 +1219,29 @@ export default function App() {
       airportAllowance: 0,
       mealAllowance: MEAL_NON_TAX_DEFAULT
     };
+
+    let nextCfg = { ...prev };
+    if (field === 'affiliation') {
+      nextCfg.affiliation = rawVal;
+      if (rawVal === 'DAILY') {
+        nextCfg.employmentType = 'DAILY';
+      } else if (prev.employmentType === 'DAILY') {
+        nextCfg.employmentType = 'REGULAR';
+      }
+    } else if (field === 'employmentType') {
+      nextCfg.employmentType = rawVal;
+      if (rawVal === 'DAILY') {
+        nextCfg.affiliation = 'DAILY';
+      } else if (prev.affiliation === 'DAILY') {
+        nextCfg.affiliation = 'REGULAR';
+      }
+    } else {
+      nextCfg[field] = Math.max(0, Number(String(rawVal).replace(/,/g, '')) || 0);
+    }
+
     const updated = {
       ...laborConfigs,
-      [staffId]: {
-        ...prev,
-        [field]: field === 'employmentType' ? rawVal : numVal
-      }
+      [staffId]: nextCfg
     };
     setLaborConfigs(updated);
     saveToCloud({ laborConfigs: updated });
@@ -1240,13 +1265,17 @@ export default function App() {
   const handleAddDailyWorker = (e) => {
     e.preventDefault();
     if (!newDailyName.trim()) {
-      alert('일용직 성명을 입력해 주세요.');
+      alert('성명을 입력해 주세요.');
       return;
     }
+    const isDailyType = newDailyAffiliation === 'DAILY';
     const worker = {
       id: 'daily_' + Date.now(),
       name: newDailyName.trim(),
       storeId: newDailyStoreId || stores[0]?.id || 'store_1',
+      affiliation: newDailyAffiliation, // 'DAILY' | 'COWORK'
+      employmentType: isDailyType ? 'DAILY' : 'REGULAR',
+      annualSalary: isDailyType ? 0 : 36000000,
       dailyWage: Math.max(0, Number(newDailyWage) || 0),
       workDays: Math.max(0, Number(newDailyWorkDays) || 0),
       bonus: Math.max(0, Number(newDailyBonus) || 0),
@@ -1264,6 +1293,15 @@ export default function App() {
       if (w.id !== workerId) return w;
       if (field === 'name' || field === 'storeId') {
         return { ...w, [field]: rawVal };
+      }
+      if (field === 'affiliation') {
+        const nextEmp = rawVal === 'DAILY' ? 'DAILY' : 'REGULAR';
+        return {
+          ...w,
+          affiliation: rawVal,
+          employmentType: nextEmp,
+          annualSalary: nextEmp === 'REGULAR' ? (w.annualSalary || 36000000) : w.annualSalary
+        };
       }
       return { ...w, [field]: Math.max(0, Number(rawVal) || 0) };
     });
@@ -1360,7 +1398,6 @@ export default function App() {
     return map;
   }, [visibleStaff, daysInMonth, schedules]);
 
-  // 당월 스케줄 기준 직원별 출근일수 맵(일용직 스케줄 근무일수 연동용)
   const monthWorkDaysByStaffId = useMemo(() => {
     const counts = {};
     staffList.forEach((stf) => {
@@ -1376,7 +1413,7 @@ export default function App() {
     return counts;
   }, [staffList, daysInMonth, schedules]);
 
-  // 마스터 관리자용 매장별·월별 인건비 예측 계산
+  // 마스터 관리자용 매장별·월별 인건비 예측 계산(자사 정규직 · 코웍 6% 수수료 · 일용직)
   const laborForecastByStore = useMemo(() => {
     const targetStores =
       selectedStoreId === 'ALL'
@@ -1390,6 +1427,7 @@ export default function App() {
 
       const staffRows = storeStaff.map((stf) => {
         const baseCfg = laborConfigs[stf.id] || {
+          affiliation: 'REGULAR',
           employmentType: 'REGULAR',
           annualSalary: 36000000,
           dailyWage: 110000,
@@ -1398,7 +1436,8 @@ export default function App() {
           mealAllowance: MEAL_NON_TAX_DEFAULT
         };
         const monthOv = monthlyLaborOverrides[currentMonthPrefix + '_' + stf.id] || {};
-        const employmentType = baseCfg.employmentType || 'REGULAR';
+        const affiliation = baseCfg.affiliation || (baseCfg.employmentType === 'DAILY' ? 'DAILY' : 'REGULAR');
+        const employmentType = affiliation === 'DAILY' ? 'DAILY' : (baseCfg.employmentType || 'REGULAR');
         const annualSalary =
           monthOv.annualSalary !== undefined ? Number(monthOv.annualSalary) : Number(baseCfg.annualSalary) || 0;
         const dailyWage =
@@ -1416,6 +1455,7 @@ export default function App() {
           baseCfg.mealAllowance !== undefined ? Number(baseCfg.mealAllowance) : MEAL_NON_TAX_DEFAULT;
 
         const calc = calculateLaborRow({
+          affiliation,
           employmentType,
           annualSalary,
           dailyWage,
@@ -1430,6 +1470,7 @@ export default function App() {
           id: stf.id,
           name: stf.name,
           role: stf.role,
+          affiliation,
           employmentType,
           annualSalary,
           dailyWage,
@@ -1444,8 +1485,12 @@ export default function App() {
       const storeDailyRows = dailyWorkers
         .filter((dw) => dw.storeId === st.id)
         .map((dw) => {
+          const affiliation = dw.affiliation || 'DAILY';
+          const employmentType = affiliation === 'DAILY' ? 'DAILY' : (dw.employmentType || 'REGULAR');
           const calc = calculateLaborRow({
-            employmentType: 'DAILY',
+            affiliation,
+            employmentType,
+            annualSalary: dw.annualSalary || 0,
             dailyWage: dw.dailyWage,
             workDays: dw.workDays,
             bonus: dw.bonus,
@@ -1455,6 +1500,8 @@ export default function App() {
           });
           return {
             ...dw,
+            affiliation,
+            employmentType,
             ...calc
           };
         });
@@ -1468,6 +1515,8 @@ export default function App() {
           acc.insuranceAndTaxTotal += r.insuranceAndTaxTotal;
           acc.netPay += r.netPay;
           acc.totalLaborCostWithInsurance += r.totalLaborCostWithInsurance;
+          acc.coworkFee += r.coworkFee;
+          acc.finalTotalCost += r.finalTotalCost;
           return acc;
         },
         {
@@ -1476,7 +1525,9 @@ export default function App() {
           grossPay: 0,
           insuranceAndTaxTotal: 0,
           netPay: 0,
-          totalLaborCostWithInsurance: 0
+          totalLaborCostWithInsurance: 0,
+          coworkFee: 0,
+          finalTotalCost: 0
         }
       );
 
@@ -1508,6 +1559,8 @@ export default function App() {
         acc.insuranceAndTaxTotal += item.totals.insuranceAndTaxTotal;
         acc.netPay += item.totals.netPay;
         acc.totalLaborCostWithInsurance += item.totals.totalLaborCostWithInsurance;
+        acc.coworkFee += item.totals.coworkFee;
+        acc.finalTotalCost += item.totals.finalTotalCost;
         return acc;
       },
       {
@@ -1516,17 +1569,25 @@ export default function App() {
         grossPay: 0,
         insuranceAndTaxTotal: 0,
         netPay: 0,
-        totalLaborCostWithInsurance: 0
+        totalLaborCostWithInsurance: 0,
+        coworkFee: 0,
+        finalTotalCost: 0
       }
     );
   }, [laborForecastByStore]);
 
+  const getAffiliationLabel = (aff) => {
+    if (aff === 'COWORK') return '코웍(6%)';
+    if (aff === 'DAILY') return '일용직';
+    return '자사 정규직';
+  };
+
   const handleDownloadLaborForecastCsv = () => {
     const headers = [
       '매장명',
-      '구분',
+      '소속',
       '성명',
-      '직책/유형',
+      '직책',
       '기본급',
       '식대(비과세20만)',
       '상여',
@@ -1534,16 +1595,18 @@ export default function App() {
       '지급액계',
       '4대보험 및 세금',
       '차인지급액',
-      '4대보험 총 인건비'
+      '4대보험 총 인건비',
+      '코웍 수수료(6%)',
+      '총 인건비(수수료 포함)'
     ];
     const rows = [];
     laborForecastByStore.forEach((group) => {
       group.allRows.forEach((r) => {
         rows.push([
           group.store.name,
-          r.employmentType === 'DAILY' ? '일용직' : '정규직',
+          getAffiliationLabel(r.affiliation),
           r.name,
-          r.role || '일용직',
+          r.role || (r.affiliation === 'COWORK' ? '코웍' : '일용직'),
           r.basePay,
           r.mealPay,
           r.bonusPay,
@@ -1551,7 +1614,9 @@ export default function App() {
           r.grossPay,
           r.insuranceAndTaxTotal,
           r.netPay,
-          r.totalLaborCostWithInsurance
+          r.totalLaborCostWithInsurance,
+          r.coworkFee,
+          r.finalTotalCost
         ]);
       });
     });
@@ -1567,7 +1632,9 @@ export default function App() {
       grandLaborTotals.grossPay,
       grandLaborTotals.insuranceAndTaxTotal,
       grandLaborTotals.netPay,
-      grandLaborTotals.totalLaborCostWithInsurance
+      grandLaborTotals.totalLaborCostWithInsurance,
+      grandLaborTotals.coworkFee,
+      grandLaborTotals.finalTotalCost
     ]);
     triggerCsvDownload('월별_인건비_예측_' + currentMonthPrefix + '.csv', headers, rows);
   };
@@ -3665,7 +3732,7 @@ export default function App() {
                     <span>{year}년 {month + 1}월 매장별 판매사원 인건비 예측 (마스터 전용)</span>
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    식대 비과세 <strong>₩200,000</strong> 자동 적용(과세/보수 기준에서 제외) · 2026년 4대보험 요율(국민연금 4.75%, 건강보험 3.595%, 장기요양 13.14%, 고용보험 0.9%, 회사부담 산재 1.47% 포함) 자동 산출
+                    식대 비과세 <strong>₩200,000</strong> 자동 적용 · 2026년 4대보험(근로자·사업주·산재) 자동 산출 · <strong>코웍(COWORK)</strong> 소속은 총 비용에 <strong>6% 수수료</strong> 자동 합산
                   </p>
                 </div>
                 <button
@@ -3678,7 +3745,7 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mt-4">
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 mt-4">
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
                   <div className="text-[11px] text-slate-500 font-semibold">기본급 합계</div>
                   <div className="text-sm font-extrabold text-slate-900 mt-1">{formatKrw(grandLaborTotals.basePay)}</div>
@@ -3699,21 +3766,25 @@ export default function App() {
                   <div className="text-[11px] text-slate-600 font-semibold">차인지급액</div>
                   <div className="text-sm font-extrabold text-slate-900 mt-1">{formatKrw(grandLaborTotals.netPay)}</div>
                 </div>
+                <div className="rounded-xl border border-purple-200 bg-purple-50/60 p-3">
+                  <div className="text-[11px] text-purple-800 font-semibold">코웍 수수료(6%)</div>
+                  <div className="text-sm font-extrabold text-purple-950 mt-1">{formatKrw(grandLaborTotals.coworkFee)}</div>
+                </div>
                 <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-3">
                   <div className="text-[11px] text-emerald-800 font-semibold">4대보험 총 인건비</div>
-                  <div className="text-sm font-extrabold text-emerald-950 mt-1">{formatKrw(grandLaborTotals.totalLaborCostWithInsurance)}</div>
+                  <div className="text-sm font-extrabold text-emerald-950 mt-1">{formatKrw(grandLaborTotals.finalTotalCost)}</div>
                 </div>
               </div>
             </div>
 
             <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-              <h3 className="font-bold text-sm mb-3">일용직 인건비 추가 (일당 × 근무일수 + 상여 + 공항수당 + 식대 비과세 20만원)</h3>
-              <form onSubmit={handleAddDailyWorker} className="grid grid-cols-1 sm:grid-cols-7 gap-2.5">
+              <h3 className="font-bold text-sm mb-3">추가 인원 등록 (일용직 / 코웍 6% 수수료 대상)</h3>
+              <form onSubmit={handleAddDailyWorker} className="grid grid-cols-1 sm:grid-cols-8 gap-2.5">
                 <input
                   type="text"
                   value={newDailyName}
                   onChange={(e) => setNewDailyName(e.target.value)}
-                  placeholder="일용직 성명"
+                  placeholder="성명"
                   className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
                 />
                 <select
@@ -3724,6 +3795,14 @@ export default function App() {
                   {stores.map((st) => (
                     <option key={st.id} value={st.id}>{st.name}</option>
                   ))}
+                </select>
+                <select
+                  value={newDailyAffiliation}
+                  onChange={(e) => setNewDailyAffiliation(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white font-semibold"
+                >
+                  <option value="DAILY">일용직</option>
+                  <option value="COWORK">코웍(6%)</option>
                 </select>
                 <input
                   type="number"
@@ -3765,7 +3844,7 @@ export default function App() {
                   type="submit"
                   className="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg px-3 py-2 text-xs flex items-center justify-center gap-1"
                 >
-                  <Plus className="w-3.5 h-3.5" /><span>일용직 추가</span>
+                  <Plus className="w-3.5 h-3.5" /><span>추가</span>
                 </button>
               </form>
             </div>
@@ -3779,7 +3858,10 @@ export default function App() {
                   <div className="text-xs flex flex-wrap gap-3 font-semibold">
                     <span>지급액계: <strong className="text-indigo-700">{formatKrw(group.totals.grossPay)}</strong></span>
                     <span>차인지급액: <strong className="text-slate-900">{formatKrw(group.totals.netPay)}</strong></span>
-                    <span>4대보험 총 인건비: <strong className="text-emerald-700">{formatKrw(group.totals.totalLaborCostWithInsurance)}</strong></span>
+                    {group.totals.coworkFee > 0 && (
+                      <span>코웍 수수료(6%): <strong className="text-purple-700">{formatKrw(group.totals.coworkFee)}</strong></span>
+                    )}
+                    <span>4대보험 총 인건비: <strong className="text-emerald-700">{formatKrw(group.totals.finalTotalCost)}</strong></span>
                   </div>
                 </div>
 
@@ -3787,7 +3869,7 @@ export default function App() {
                   <table className="w-full border-collapse text-xs">
                     <thead>
                       <tr className="bg-slate-100 text-slate-700">
-                        <th className="border-b border-r border-slate-200 px-2.5 py-2 text-left min-w-[110px]">성명(구분)</th>
+                        <th className="border-b border-r border-slate-200 px-2.5 py-2 text-left min-w-[125px]">성명(소속)</th>
                         <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[105px]">연봉 / 일당</th>
                         <th className="border-b border-r border-slate-200 px-2 py-2 text-center min-w-[68px]">일수</th>
                         <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[95px]">상여</th>
@@ -3797,6 +3879,7 @@ export default function App() {
                         <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[105px] bg-indigo-50/70 text-indigo-950">지급액계</th>
                         <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[110px] bg-amber-50/70 text-amber-950">4대보험 및 세금</th>
                         <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[105px] bg-slate-50">차인지급액</th>
+                        <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[100px] bg-purple-50/70 text-purple-950">코웍(6%)</th>
                         <th className="border-b border-slate-200 px-2.5 py-2 text-right min-w-[115px] bg-emerald-50/80 text-emerald-950">4대보험 총 인건비</th>
                       </tr>
                     </thead>
@@ -3805,13 +3888,19 @@ export default function App() {
                         <tr key={r.id} className="hover:bg-slate-50">
                           <td className="border-b border-r border-slate-200 px-2.5 py-2">
                             <div className="font-semibold text-slate-900">{r.name}</div>
-                            <div className="flex items-center gap-1 mt-0.5">
+                            <div className="flex items-center gap-1 mt-0.5 flex-wrap">
                               <select
-                                value={r.employmentType}
-                                onChange={(e) => handleUpdateLaborConfig(r.id, 'employmentType', e.target.value)}
-                                className="border border-slate-200 rounded px-1 py-0.5 text-[10px] bg-white font-semibold"
+                                value={r.affiliation}
+                                onChange={(e) => handleUpdateLaborConfig(r.id, 'affiliation', e.target.value)}
+                                className={'border rounded px-1 py-0.5 text-[10px] font-semibold ' +
+                                  (r.affiliation === 'COWORK'
+                                    ? 'bg-purple-50 text-purple-900 border-purple-300'
+                                    : r.affiliation === 'DAILY'
+                                    ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                    : 'bg-white text-slate-800 border-slate-200')}
                               >
-                                <option value="REGULAR">정규직</option>
+                                <option value="REGULAR">자사 정규직</option>
+                                <option value="COWORK">코웍(6%)</option>
                                 <option value="DAILY">일용직</option>
                               </select>
                               <span className="text-[10px] text-slate-500">{r.role}</span>
@@ -3879,7 +3968,10 @@ export default function App() {
                           <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-bold text-indigo-800 bg-indigo-50/40">{formatKrw(r.grossPay)}</td>
                           <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-semibold text-amber-800 bg-amber-50/40">{formatKrw(r.insuranceAndTaxTotal)}</td>
                           <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-bold text-slate-900 bg-slate-50/50">{formatKrw(r.netPay)}</td>
-                          <td className="border-b border-slate-200 px-2.5 py-2 text-right font-extrabold text-emerald-800 bg-emerald-50/50">{formatKrw(r.totalLaborCostWithInsurance)}</td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-bold text-purple-800 bg-purple-50/40">
+                            {r.coworkFee > 0 ? formatKrw(r.coworkFee) : '-'}
+                          </td>
+                          <td className="border-b border-slate-200 px-2.5 py-2 text-right font-extrabold text-emerald-800 bg-emerald-50/50">{formatKrw(r.finalTotalCost)}</td>
                         </tr>
                       ))}
 
@@ -3897,27 +3989,52 @@ export default function App() {
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold">일용직</span>
+                            <select
+                              value={dw.affiliation}
+                              onChange={(e) => handleUpdateDailyWorker(dw.id, 'affiliation', e.target.value)}
+                              className={'mt-0.5 border rounded px-1 py-0.5 text-[10px] font-semibold ' +
+                                (dw.affiliation === 'COWORK'
+                                  ? 'bg-purple-100 text-purple-900 border-purple-300'
+                                  : 'bg-amber-100 text-amber-900 border-amber-300')}
+                            >
+                              <option value="DAILY">일용직</option>
+                              <option value="COWORK">코웍(6%)</option>
+                            </select>
                           </td>
                           <td className="border-b border-r border-slate-200 px-2 py-2 text-right">
-                            <input
-                              type="number"
-                              min="0"
-                              step="1000"
-                              value={dw.dailyWage}
-                              onChange={(e) => handleUpdateDailyWorker(dw.id, 'dailyWage', e.target.value)}
-                              className="w-24 border border-slate-200 rounded px-1.5 py-1 text-right font-semibold bg-white"
-                            />
+                            {dw.employmentType === 'DAILY' ? (
+                              <input
+                                type="number"
+                                min="0"
+                                step="1000"
+                                value={dw.dailyWage}
+                                onChange={(e) => handleUpdateDailyWorker(dw.id, 'dailyWage', e.target.value)}
+                                className="w-24 border border-slate-200 rounded px-1.5 py-1 text-right font-semibold bg-white"
+                              />
+                            ) : (
+                              <input
+                                type="number"
+                                min="0"
+                                step="100000"
+                                value={dw.annualSalary || 36000000}
+                                onChange={(e) => handleUpdateDailyWorker(dw.id, 'annualSalary', e.target.value)}
+                                className="w-24 border border-slate-200 rounded px-1.5 py-1 text-right font-semibold bg-white"
+                              />
+                            )}
                           </td>
                           <td className="border-b border-r border-slate-200 px-2 py-2 text-center">
-                            <input
-                              type="number"
-                              min="0"
-                              step="1"
-                              value={dw.workDays}
-                              onChange={(e) => handleUpdateDailyWorker(dw.id, 'workDays', e.target.value)}
-                              className="w-14 border border-slate-200 rounded px-1 py-1 text-center font-semibold bg-white"
-                            />
+                            {dw.employmentType === 'DAILY' ? (
+                              <input
+                                type="number"
+                                min="0"
+                                step="1"
+                                value={dw.workDays}
+                                onChange={(e) => handleUpdateDailyWorker(dw.id, 'workDays', e.target.value)}
+                                className="w-14 border border-slate-200 rounded px-1 py-1 text-center font-semibold bg-white"
+                              />
+                            ) : (
+                              <span className="text-slate-400">월급</span>
+                            )}
                           </td>
                           <td className="border-b border-r border-slate-200 px-2 py-2 text-right">
                             <input
@@ -3944,7 +4061,10 @@ export default function App() {
                           <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-bold text-indigo-800 bg-indigo-50/40">{formatKrw(dw.grossPay)}</td>
                           <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-semibold text-amber-800 bg-amber-50/40">{formatKrw(dw.insuranceAndTaxTotal)}</td>
                           <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-bold text-slate-900">{formatKrw(dw.netPay)}</td>
-                          <td className="border-b border-slate-200 px-2.5 py-2 text-right font-extrabold text-emerald-800 bg-emerald-50/50">{formatKrw(dw.totalLaborCostWithInsurance)}</td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-bold text-purple-800 bg-purple-50/40">
+                            {dw.coworkFee > 0 ? formatKrw(dw.coworkFee) : '-'}
+                          </td>
+                          <td className="border-b border-slate-200 px-2.5 py-2 text-right font-extrabold text-emerald-800 bg-emerald-50/50">{formatKrw(dw.finalTotalCost)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -3958,7 +4078,8 @@ export default function App() {
                         <td className="border-t-2 border-r border-slate-300 px-2 py-2 text-right text-indigo-900">{formatKrw(group.totals.grossPay)}</td>
                         <td className="border-t-2 border-r border-slate-300 px-2 py-2 text-right text-amber-900">{formatKrw(group.totals.insuranceAndTaxTotal)}</td>
                         <td className="border-t-2 border-r border-slate-300 px-2 py-2 text-right">{formatKrw(group.totals.netPay)}</td>
-                        <td className="border-t-2 border-slate-300 px-2.5 py-2 text-right text-emerald-900">{formatKrw(group.totals.totalLaborCostWithInsurance)}</td>
+                        <td className="border-t-2 border-r border-slate-300 px-2 py-2 text-right text-purple-900">{formatKrw(group.totals.coworkFee)}</td>
+                        <td className="border-t-2 border-slate-300 px-2.5 py-2 text-right text-emerald-900">{formatKrw(group.totals.finalTotalCost)}</td>
                       </tr>
                     </tfoot>
                   </table>
