@@ -134,12 +134,6 @@ const SHIFT_TYPES = [
   { code: '반차', label: '반차', color: 'bg-emerald-100 text-emerald-800 border-emerald-200', isWork: false }
 ];
 
-// 2026년 4대보험 요율 및 비과세 식대 · 코웍 수수료 기준
-// 소속 유형:
-// - 'REGULAR': 자사 정규직 (월급제, 기본급 내 식대 20만 포함, 수수료 0%)
-// - 'COWORK': 코웍 정규직 (월급제, 기본급 내 식대 20만 포함, 총 비용 6% 수수료)
-// - 'DAILY': 본사 일용직 (일당제, 식대 0원, 수수료 0%)
-// - 'COWORK_DAILY': 코웍 일용직 (일당제, 식대 0원, 총 비용 6% 수수료)
 const MEAL_NON_TAX_DEFAULT = 200000;
 const COWORK_FEE_RATE = 0.06;
 const STANDARD_MONTHLY_HOURS = 209;
@@ -159,8 +153,6 @@ const isCoworkAffiliation = (aff) => aff === 'COWORK' || aff === 'COWORK_DAILY';
 
 const roundTenWon = (num) => Math.round((Number(num) || 0) / 10) * 10;
 
-// 입사일 기준 해당 연·월(targetYear, targetMonth: 1~12)이 연차 리셋 지급 시점인지 판정
-// (입사 1주년 이상 기념월이 도래하는 월에 미사용 잔여 연차를 연차수당으로 정산 후 리셋)
 const isAnnualLeaveResetMonth = (hireDateStr, targetYear, targetMonth1Based) => {
   if (!hireDateStr) return false;
   const parts = String(hireDateStr).split('-').map(Number);
@@ -171,7 +163,6 @@ const isAnnualLeaveResetMonth = (hireDateStr, targetYear, targetMonth1Based) => 
   return monthsElapsed >= 12 && monthsElapsed % 12 === 0;
 };
 
-// 미사용 잔여 연차수당 자동 계산 (1일 통상임금 = Math.round(월 통상임금 / 209 * 8) × 잔여연차)
 const calculateUnusedLeaveAllowance = ({
   isDaily = false,
   annualSalary = 0,
@@ -189,7 +180,7 @@ const calculateUnusedLeaveAllowance = ({
 };
 
 const calculateLaborRow = ({
-  affiliation = 'REGULAR', // 'REGULAR' | 'COWORK' | 'DAILY' | 'COWORK_DAILY'
+  affiliation = 'REGULAR',
   employmentType = 'REGULAR',
   annualSalary = 0,
   dailyWage = 0,
@@ -426,8 +417,11 @@ const calculateEarnedLeaveByHireYearMonth = (hireDateStr, referenceDate = new Da
 export default function App() {
   const [fbReady, setFbReady] = useState(false);
   const [syncStatus, setSyncStatus] = useState('연결 중...');
+  // 마스터 비밀번호 (기존 adminPin과 호환) 및 일반 관리자 계정 목록
+  const [masterPassword, setMasterPassword] = useState('0000');
   const [adminPin, setAdminPin] = useState('0000');
   const [adminAccounts, setAdminAccounts] = useState([]);
+
   const [stores, setStores] = useState(DEFAULT_STORES);
   const [monthlyStoreTargets, setMonthlyStoreTargets] = useState({});
   const [staffList, setStaffList] = useState(DEFAULT_STAFF);
@@ -436,11 +430,8 @@ export default function App() {
   const [salesRecords, setSalesRecords] = useState({});
   const [leaveRequests, setLeaveRequests] = useState([]);
 
-  // 마스터 관리자 인건비 예측 초기 셋팅 상태 (staffId -> 설정값)
   const [laborConfigs, setLaborConfigs] = useState({});
-  // 월별 오버라이드 (YYYY-MM_staffId -> { bonus, airportAllowance, unusedLeaveAllowance, dailyWage, workDays, annualSalary })
   const [monthlyLaborOverrides, setMonthlyLaborOverrides] = useState({});
-  // 일용직/추가 인원 목록 ({ id, name, storeId, affiliation, dailyWage, bonus, airportAllowance, mealAllowance, workDays })
   const [dailyWorkers, setDailyWorkers] = useState([]);
   const [newDailyName, setNewDailyName] = useState('');
   const [newDailyStoreId, setNewDailyStoreId] = useState('store_1');
@@ -455,7 +446,14 @@ export default function App() {
   const [selectedAdminId, setSelectedAdminId] = useState('MASTER');
   const [selectedStaffId, setSelectedStaffId] = useState('');
   const [pinInput, setPinInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
   const [loginError, setLoginError] = useState('');
+
+  // 관리자 계정 추가 폼 상태
+  const [newAdminName, setNewAdminName] = useState('');
+  const [newAdminLoginId, setNewAdminLoginId] = useState('');
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [newMasterPasswordInput, setNewMasterPasswordInput] = useState('');
 
   const [activeTab, setActiveTab] = useState('schedule');
   const [selectedStoreId, setSelectedStoreId] = useState('ALL');
@@ -490,6 +488,11 @@ export default function App() {
       unsubscribeSnapshot = onSnapshot(APP_DOC_REF, async (snap) => {
         if (snap.exists()) {
           const data = snap.data();
+          if (data.masterPassword) {
+            setMasterPassword(data.masterPassword);
+          } else if (data.adminPin) {
+            setMasterPassword(data.adminPin);
+          }
           if (data.adminPin) setAdminPin(data.adminPin);
           if (data.adminAccounts) setAdminAccounts(data.adminAccounts);
           if (data.stores && data.stores.length > 0) setStores(data.stores);
@@ -505,6 +508,7 @@ export default function App() {
           setSyncStatus('클라우드 실시간 동기화됨');
         } else {
           await setDoc(APP_DOC_REF, {
+            masterPassword: '0000',
             adminPin: '0000',
             adminAccounts: [],
             stores: DEFAULT_STORES,
@@ -701,18 +705,24 @@ export default function App() {
     return map;
   }, [staffList, leaveRequests, schedules]);
 
+  const effectiveMasterPassword = masterPassword || adminPin || '0000';
+
   const handleLogin = (e) => {
     e.preventDefault();
     setLoginError('');
     if (loginMode === 'admin') {
+      if (!passwordInput.trim()) {
+        setLoginError('관리자 비밀번호를 입력해 주세요.');
+        return;
+      }
       if (selectedAdminId === 'MASTER') {
-        if (pinInput === adminPin) {
+        if (passwordInput === effectiveMasterPassword) {
           setCurrentUser({ role: 'admin', adminId: 'MASTER', adminName: '본사 마스터 관리자' });
-          setPinInput('');
+          setPasswordInput('');
           setSelectedStoreId('ALL');
           setActiveTab('schedule');
         } else {
-          setLoginError('마스터 관리자 PIN 번호가 일치하지 않습니다.');
+          setLoginError('마스터 관리자 비밀번호가 일치하지 않습니다.');
         }
       } else {
         const targetAdmin = adminAccounts.find((a) => a.id === selectedAdminId);
@@ -720,13 +730,18 @@ export default function App() {
           setLoginError('관리자 계정을 찾을 수 없습니다.');
           return;
         }
-        if (pinInput === targetAdmin.pin) {
-          setCurrentUser({ role: 'admin', adminId: targetAdmin.id, adminName: targetAdmin.name + ' (관리자)' });
-          setPinInput('');
+        const expectedPw = targetAdmin.password || targetAdmin.pin || '';
+        if (passwordInput === expectedPw) {
+          setCurrentUser({
+            role: 'admin',
+            adminId: targetAdmin.id,
+            adminName: targetAdmin.name + (targetAdmin.loginId ? ' (' + targetAdmin.loginId + ')' : ' (관리자)')
+          });
+          setPasswordInput('');
           setSelectedStoreId('ALL');
           setActiveTab('schedule');
         } else {
-          setLoginError('해당 관리자 계정의 PIN 번호가 일치하지 않습니다.');
+          setLoginError('해당 관리자 계정의 비밀번호가 일치하지 않습니다.');
         }
       }
     } else {
@@ -758,11 +773,86 @@ export default function App() {
   const handleLogout = () => {
     setCurrentUser(null);
     setPinInput('');
+    setPasswordInput('');
     setLoginError('');
     setAutoDraftSchedule({});
     setAutoAnalysisMeta(null);
     setAutoNotice('');
     setScheduleImportFeedback(null);
+  };
+
+  // 마스터 전용: 일반 관리자 계정 생성 / 비밀번호 변경 / 삭제
+  const handleAddAdminAccount = (e) => {
+    e.preventDefault();
+    if (!isMasterAdmin) return;
+    if (!newAdminName.trim() || !newAdminLoginId.trim()) {
+      alert('관리자 이름과 아이디를 입력해 주세요.');
+      return;
+    }
+    if (newAdminPassword.length < 4) {
+      alert('관리자 비밀번호는 4자 이상으로 입력해 주세요.');
+      return;
+    }
+    const dupId = adminAccounts.some(
+      (a) => (a.loginId || '').toLowerCase() === newAdminLoginId.trim().toLowerCase()
+    );
+    if (dupId) {
+      alert('이미 사용 중인 관리자 아이디입니다.');
+      return;
+    }
+    const created = {
+      id: 'admin_' + Date.now(),
+      name: newAdminName.trim(),
+      loginId: newAdminLoginId.trim(),
+      password: newAdminPassword,
+      createdAt: new Date().toISOString()
+    };
+    const updated = [...adminAccounts, created];
+    setAdminAccounts(updated);
+    saveToCloud({ adminAccounts: updated });
+    setNewAdminName('');
+    setNewAdminLoginId('');
+    setNewAdminPassword('');
+    alert('관리자 계정이 생성되었습니다.');
+  };
+
+  const handleChangeAdminAccountPassword = (adminAccountId, adminLabel) => {
+    if (!isMasterAdmin) return;
+    const nextPw = window.prompt(adminLabel + ' 계정의 새 비밀번호(4자 이상)를 입력하세요:');
+    if (nextPw === null) return;
+    if (nextPw.trim().length < 4) {
+      alert('비밀번호는 4자 이상으로 입력해 주세요.');
+      return;
+    }
+    const updated = adminAccounts.map((a) =>
+      a.id === adminAccountId ? { ...a, password: nextPw.trim() } : a
+    );
+    setAdminAccounts(updated);
+    saveToCloud({ adminAccounts: updated });
+    alert(adminLabel + ' 계정의 비밀번호가 변경되었습니다.');
+  };
+
+  const handleDeleteAdminAccount = (adminAccountId, adminLabel) => {
+    if (!isMasterAdmin) return;
+    if (!window.confirm(adminLabel + ' 관리자 계정을 삭제하시겠습니까?')) return;
+    const updated = adminAccounts.filter((a) => a.id !== adminAccountId);
+    setAdminAccounts(updated);
+    saveToCloud({ adminAccounts: updated });
+  };
+
+  const handleUpdateMasterPassword = (e) => {
+    e.preventDefault();
+    if (!isMasterAdmin) return;
+    if (newMasterPasswordInput.trim().length < 4) {
+      alert('마스터 비밀번호는 4자 이상으로 입력해 주세요.');
+      return;
+    }
+    const trimmed = newMasterPasswordInput.trim();
+    setMasterPassword(trimmed);
+    setAdminPin(trimmed);
+    saveToCloud({ masterPassword: trimmed, adminPin: trimmed });
+    setNewMasterPasswordInput('');
+    alert('마스터 관리자 비밀번호가 변경되었습니다.');
   };
 
   const getStoreApprovalInfo = (storeId) => {
@@ -1224,19 +1314,6 @@ export default function App() {
     alert('PIN이 변경되었습니다.');
   };
 
-  const [newAdminPinInput, setNewAdminPinInput] = useState('');
-  const handleUpdateAdminPin = (e) => {
-    e.preventDefault();
-    if (!/^\d{4}$/.test(newAdminPinInput)) {
-      alert('마스터 관리자 PIN은 4자리 숫자여야 합니다.');
-      return;
-    }
-    setAdminPin(newAdminPinInput);
-    saveToCloud({ adminPin: newAdminPinInput });
-    setNewAdminPinInput('');
-    alert('마스터 관리자 PIN이 변경되었습니다.');
-  };
-
   const handleUpdateStore = (storeId, field, value) => {
     if (field === 'targetSales') {
       const numericTarget = Math.max(0, Number(value) || 0);
@@ -1256,8 +1333,6 @@ export default function App() {
     saveToCloud({ stores: updated });
   };
 
-  // 인건비 예측 초기 셋팅 수정 핸들러
-  // 소속: REGULAR(자사 정규직) | COWORK(코웍 정규직 6%) | DAILY(본사 일용직) | COWORK_DAILY(코웍 일용직 6%)
   const handleUpdateLaborConfig = (staffId, field, rawVal) => {
     const prev = laborConfigs[staffId] || {
       affiliation: 'REGULAR',
@@ -1318,7 +1393,7 @@ export default function App() {
       id: 'daily_' + Date.now(),
       name: newDailyName.trim(),
       storeId: newDailyStoreId || stores[0]?.id || 'store_1',
-      affiliation: newDailyAffiliation, // 'DAILY' | 'COWORK_DAILY' | 'COWORK'
+      affiliation: newDailyAffiliation,
       employmentType: isDailyType ? 'DAILY' : 'REGULAR',
       annualSalary: isDailyType ? 0 : 36000000,
       dailyWage: Math.max(0, Number(newDailyWage) || 0),
@@ -1460,11 +1535,6 @@ export default function App() {
     return counts;
   }, [staffList, daysInMonth, schedules]);
 
-  // 마스터 관리자용 매장별·월별 인건비 예측 계산
-  // - 월급제(자사 정규직/코웍 정규직): 연봉÷12 안에 식대 20만 포함 분리
-  // - 일용직(본사 일용직/코웍 일용직): 식대 0원
-  // - 코웍(코웍 정규직/코웍 일용직): 4대보험 포함 총 비용의 6% 수수료 합산
-  // - 연차수당: 입사 기념월(연차 리셋 시점)에 미사용 잔여 연차를 1일 통상임금으로 자동 계산 반영
   const laborForecastByStore = useMemo(() => {
     const targetStores =
       selectedStoreId === 'ALL'
@@ -1511,7 +1581,6 @@ export default function App() {
           ? Number(baseCfg.mealAllowance)
           : MEAL_NON_TAX_DEFAULT;
 
-        // 입사일 기준 연차 리셋 월 판정 및 미사용 잔여연차 수당 자동 산출
         const isResetMonth = isAnnualLeaveResetMonth(stf.hireDate, year, targetMonth1Based);
         const unusedLeaveDays = leaveSummaryByStaff[stf.id]?.remaining ?? 0;
         const autoLeaveAllowance = isResetMonth
@@ -2307,7 +2376,7 @@ export default function App() {
       setAutoAnalysisMeta(null);
       setAutoNotice(
         (autoStoreObj?.name || '선택한 매장') +
-          '에 배정된 대상 사원이 없습니다. [관리자 · 직원 · 연차 · PIN] 탭에서 직원을 확인해 주세요.'
+          '에 배정된 대상 사원이 없습니다. [관리자 · 직원 · 연차 · 계정] 탭에서 직원을 확인해 주세요.'
       );
       return;
     }
@@ -2801,7 +2870,7 @@ export default function App() {
           <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-50">
             <button
               type="button"
-              onClick={() => { setLoginMode('staff'); setPinInput(''); setLoginError(''); }}
+              onClick={() => { setLoginMode('staff'); setPinInput(''); setPasswordInput(''); setLoginError(''); }}
               className={loginMode === 'staff'
                 ? 'py-3.5 text-sm font-semibold flex items-center justify-center gap-1.5 bg-white text-indigo-600 border-b-2 border-indigo-600'
                 : 'py-3.5 text-sm font-semibold flex items-center justify-center gap-1.5 text-slate-500'}
@@ -2810,7 +2879,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => { setLoginMode('admin'); setPinInput(''); setLoginError(''); }}
+              onClick={() => { setLoginMode('admin'); setPinInput(''); setPasswordInput(''); setLoginError(''); }}
               className={loginMode === 'admin'
                 ? 'py-3.5 text-sm font-semibold flex items-center justify-center gap-1.5 bg-white text-indigo-600 border-b-2 border-indigo-600'
                 : 'py-3.5 text-sm font-semibold flex items-center justify-center gap-1.5 text-slate-500'}
@@ -2820,27 +2889,44 @@ export default function App() {
           </div>
           <form onSubmit={handleLogin} className="p-6 space-y-4">
             {loginMode === 'staff' ? (
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1.5">매장 및 성명 선택</label>
-                <select
-                  value={selectedStaffId}
-                  onChange={(e) => setSelectedStaffId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-3 text-sm bg-white"
-                >
-                  <option value="">-- 본인의 이름을 선택하세요 --</option>
-                  {stores.map((st) => {
-                    const members = activeStaffList.filter((m) => m.storeId === st.id);
-                    if (members.length === 0) return null;
-                    return (
-                      <optgroup key={st.id} label={st.name}>
-                        {members.map((m) => (
-                          <option key={m.id} value={m.id}>{m.name} ({m.role})</option>
-                        ))}
-                      </optgroup>
-                    );
-                  })}
-                </select>
-              </div>
+              <>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5">매장 및 성명 선택</label>
+                  <select
+                    value={selectedStaffId}
+                    onChange={(e) => setSelectedStaffId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-3 text-sm bg-white"
+                  >
+                    <option value="">-- 본인의 이름을 선택하세요 --</option>
+                    {stores.map((st) => {
+                      const members = activeStaffList.filter((m) => m.storeId === st.id);
+                      if (members.length === 0) return null;
+                      return (
+                        <optgroup key={st.id} label={st.name}>
+                          {members.map((m) => (
+                            <option key={m.id} value={m.id}>{m.name} ({m.role})</option>
+                          ))}
+                        </optgroup>
+                      );
+                    })}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5">개인 PIN 번호 (4자리)</label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={pinInput}
+                      onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ''))}
+                      placeholder="••••"
+                      className="w-full rounded-xl border border-slate-300 pl-10 pr-4 py-3 text-center tracking-[0.5em] text-lg font-bold"
+                    />
+                  </div>
+                </div>
+              </>
             ) : (
               <div className="space-y-3">
                 <div>
@@ -2850,34 +2936,34 @@ export default function App() {
                     onChange={(e) => setSelectedAdminId(e.target.value)}
                     className="w-full rounded-xl border border-slate-300 px-3.5 py-3 text-sm bg-white font-medium"
                   >
-                    <option value="MASTER">본사 마스터 관리자</option>
+                    <option value="MASTER">본사 마스터 관리자 (master)</option>
                     {adminAccounts.map((adm) => (
-                      <option key={adm.id} value={adm.id}>{adm.name} (관리자)</option>
+                      <option key={adm.id} value={adm.id}>
+                        {adm.name} {adm.loginId ? '(' + adm.loginId + ')' : '(관리자)'}
+                      </option>
                     ))}
                   </select>
                 </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                    {selectedAdminId === 'MASTER' ? '마스터 비밀번호' : '선택한 관리자 비밀번호'}
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                    <input
+                      type="password"
+                      value={passwordInput}
+                      onChange={(e) => setPasswordInput(e.target.value)}
+                      placeholder="비밀번호 입력"
+                      className="w-full rounded-xl border border-slate-300 pl-10 pr-4 py-3 text-sm font-semibold"
+                    />
+                  </div>
+                </div>
                 <div className="rounded-xl bg-indigo-50 border border-indigo-100 p-3 text-xs text-indigo-800">
-                  본사 관리자 전용 모드입니다. 전 매장 스케줄 승인/반려, USD 매출·수량 마감, 연차 승인 및 계정 관리를 수행합니다.
+                  관리자 계정은 PIN 대신 개별 비밀번호로 인증됩니다. 마스터와 일반 관리자 비밀번호는 각각 별도로 관리됩니다.
                 </div>
               </div>
             )}
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1.5">
-                {loginMode === 'admin' ? '관리자 PIN (4자리)' : '개인 PIN 번호 (4자리)'}
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={4}
-                  value={pinInput}
-                  onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ''))}
-                  placeholder="••••"
-                  className="w-full rounded-xl border border-slate-300 pl-10 pr-4 py-3 text-center tracking-[0.5em] text-lg font-bold"
-                />
-              </div>
-            </div>
             {loginError && (
               <div className="flex items-center gap-1.5 text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
                 <AlertCircle className="w-4 h-4 shrink-0" /><span>{loginError}</span>
@@ -3009,7 +3095,7 @@ export default function App() {
               ? 'px-4 py-2.5 text-xs sm:text-sm font-semibold border-b-2 border-indigo-400 text-white whitespace-nowrap flex items-center gap-1.5'
               : 'px-4 py-2.5 text-xs sm:text-sm font-semibold border-b-2 border-transparent text-slate-400 whitespace-nowrap flex items-center gap-1.5'}
           >
-            <KeyRound className="w-4 h-4" />{isAdmin ? '관리자 · 직원 · 연차 · PIN' : '내 PIN 변경'}
+            <KeyRound className="w-4 h-4" />{isAdmin ? '관리자 · 직원 · 연차 · 계정' : '내 PIN 변경'}
           </button>
         </nav>
       </header>
@@ -4024,7 +4110,6 @@ export default function App() {
                                 value={r.dailyWage}
                                 onChange={(e) => handleUpdateLaborConfig(r.id, 'dailyWage', e.target.value)}
                                 className="w-24 border border-slate-200 rounded px-1.5 py-1 text-right font-semibold"
-                                title="일당"
                               />
                             ) : (
                               <input
@@ -4034,7 +4119,6 @@ export default function App() {
                                 value={r.annualSalary}
                                 onChange={(e) => handleUpdateLaborConfig(r.id, 'annualSalary', e.target.value)}
                                 className="w-24 border border-slate-200 rounded px-1.5 py-1 text-right font-semibold"
-                                title="연봉(식대 20만 포함)"
                               />
                             )}
                           </td>
@@ -4083,7 +4167,6 @@ export default function App() {
                                 (r.unusedLeaveAllowance > 0
                                   ? 'border-rose-300 bg-rose-50 text-rose-900'
                                   : 'border-slate-200 bg-white text-slate-600')}
-                              title={r.isResetMonth ? '입사일(' + r.hireDate + ') 기준 연차 리셋 정산 자동 산출됨' : '연차수당 직접 입력'}
                             />
                           </td>
                           <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-semibold bg-slate-50/50">{formatKrw(r.basePay)}</td>
@@ -4334,6 +4417,122 @@ export default function App() {
             </div>
           ) : (
             <div className="space-y-6">
+              {isMasterAdmin && (
+                <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="font-bold text-base flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 text-indigo-600" />
+                        <span>관리자 계정 생성 및 개별 비밀번호 관리 (마스터 전용)</span>
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        마스터 비밀번호와 일반 관리자 비밀번호는 각각 별도로 관리되며, 핀번호 대신 비밀번호로 로그인합니다.
+                      </p>
+                    </div>
+                  </div>
+
+                  <form onSubmit={handleAddAdminAccount} className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                    <input
+                      type="text"
+                      value={newAdminName}
+                      onChange={(e) => setNewAdminName(e.target.value)}
+                      placeholder="관리자 이름 (예: 홍길동)"
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+                    />
+                    <input
+                      type="text"
+                      value={newAdminLoginId}
+                      onChange={(e) => setNewAdminLoginId(e.target.value)}
+                      placeholder="관리자 아이디 (예: ops_mgr)"
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+                    />
+                    <input
+                      type="password"
+                      value={newAdminPassword}
+                      onChange={(e) => setNewAdminPassword(e.target.value)}
+                      placeholder="개별 비밀번호 (4자 이상)"
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+                    />
+                    <button
+                      type="submit"
+                      className="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg px-3 py-2 text-xs flex items-center justify-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" /><span>관리자 계정 추가</span>
+                    </button>
+                  </form>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-100 text-slate-700">
+                          <th className="border-b border-r border-slate-200 px-3 py-2 text-left">구분</th>
+                          <th className="border-b border-r border-slate-200 px-3 py-2 text-left">이름</th>
+                          <th className="border-b border-r border-slate-200 px-3 py-2 text-left">아이디</th>
+                          <th className="border-b border-r border-slate-200 px-3 py-2 text-center">비밀번호 설정</th>
+                          <th className="border-b border-slate-200 px-3 py-2 text-center">관리</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr className="bg-indigo-50/40 font-semibold">
+                          <td className="border-b border-r border-slate-200 px-3 py-2 text-indigo-900">마스터</td>
+                          <td className="border-b border-r border-slate-200 px-3 py-2">본사 마스터 관리자</td>
+                          <td className="border-b border-r border-slate-200 px-3 py-2 font-mono">master</td>
+                          <td className="border-b border-r border-slate-200 px-3 py-2 text-center">
+                            <form onSubmit={handleUpdateMasterPassword} className="inline-flex items-center gap-1.5">
+                              <input
+                                type="password"
+                                value={newMasterPasswordInput}
+                                onChange={(e) => setNewMasterPasswordInput(e.target.value)}
+                                placeholder="새 마스터 비밀번호"
+                                className="border border-slate-300 rounded px-2 py-1 text-xs bg-white w-36"
+                              />
+                              <button
+                                type="submit"
+                                className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-900 text-white font-semibold"
+                              >
+                                마스터 비번 변경
+                              </button>
+                            </form>
+                          </td>
+                          <td className="border-b border-slate-200 px-3 py-2 text-center text-slate-400">-</td>
+                        </tr>
+                        {adminAccounts.map((adm) => {
+                          const label = adm.name + (adm.loginId ? ' (' + adm.loginId + ')' : '');
+                          return (
+                            <tr key={adm.id} className="hover:bg-slate-50">
+                              <td className="border-b border-r border-slate-200 px-3 py-2 text-slate-700 font-semibold">관리자</td>
+                              <td className="border-b border-r border-slate-200 px-3 py-2 font-semibold">{adm.name}</td>
+                              <td className="border-b border-r border-slate-200 px-3 py-2 font-mono text-slate-600">{adm.loginId || '-'}</td>
+                              <td className="border-b border-r border-slate-200 px-3 py-2 text-center text-slate-500">
+                                {adm.password ? '개별 비밀번호 설정됨' : '기존 PIN 호환'}
+                              </td>
+                              <td className="border-b border-slate-200 px-3 py-2 text-center">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleChangeAdminAccountPassword(adm.id, label)}
+                                    className="px-2.5 py-1 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold"
+                                  >
+                                    비번 변경
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteAdminAccount(adm.id, label)}
+                                    className="px-2.5 py-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold"
+                                  >
+                                    삭제
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
               <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="font-bold text-base">7개 매장 · 34명 직원 명단 클라우드 동기화</h2>
@@ -4452,11 +4651,10 @@ export default function App() {
                 </div>
 
                 <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-                  <h2 className="font-bold text-base">마스터 PIN 및 당월 데이터 초기화</h2>
-                  <form onSubmit={handleUpdateAdminPin} className="flex gap-2">
-                    <input type="password" inputMode="numeric" maxLength={4} value={newAdminPinInput} onChange={(e) => setNewAdminPinInput(e.target.value.replace(/\D/g, ''))} placeholder="새 마스터 PIN 4자리" className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold" />
-                    <button type="submit" className="bg-slate-800 hover:bg-slate-900 text-white font-semibold px-4 py-2 rounded-lg text-xs">PIN 변경</button>
-                  </form>
+                  <h2 className="font-bold text-base">당월 데이터 초기화</h2>
+                  <p className="text-xs text-slate-500">
+                    관리자 계정 및 비밀번호 관리는 상단 <strong>관리자 계정 생성 및 개별 비밀번호 관리</strong>에서 진행해 주세요.
+                  </p>
                   <div className="pt-2 border-t border-slate-200 flex flex-wrap gap-2">
                     <button type="button" onClick={() => handleClearMonthData('schedule')} className="px-3 py-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold border border-rose-200">
                       {year}년 {month + 1}월 스케줄 삭제
