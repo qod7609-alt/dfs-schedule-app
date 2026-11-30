@@ -682,6 +682,10 @@ export default function App() {
   const prevMonthCarryoverByStaff = useMemo(() => {
     const map = {};
     staffList.forEach((stf) => {
+      if (stf.role === '아르바이트') {
+        map[stf.id] = 0;
+        return;
+      }
       if (stf.status === 'RESIGNED' && stf.resignedAt && stf.resignedAt < prevMonthInfo.prefix + '-01') {
         map[stf.id] = 0;
         return;
@@ -1569,9 +1573,10 @@ export default function App() {
   }, [canViewAllStores, activeStaffProfile, selectedStoreId, scheduleVisibleStaffList]);
 
   // 3. 직원별 당월 근무/휴무/연차 및 전월 이월휴무 · 당월 발생 이월휴무 집계
-  const scheduleSummaryByStaff = useMemo(() => {
+const scheduleSummaryByStaff = useMemo(() => {
     const map = {};
     visibleStaff.forEach((stf) => {
+      const isPartTimer = stf.role === '아르바이트';
       let workDays = 0;
       let overtimeDays = 0;
       let offDays = 0;
@@ -1582,10 +1587,12 @@ export default function App() {
       const groupDays = { 'A조': 0, 'B조': 0, 'C조': 0, 'F조': 0 };
 
       const validDays = daysInMonth.filter((d) => !isStaffHiddenOnDate(stf, d.dateStr));
-      const baseStandardOffDays = validDays.filter((d) => d.isRedDay).length;
-      const baseStandardWorkDays = validDays.length - baseStandardOffDays;
-      const prevCarryoverOff = prevMonthCarryoverByStaff[stf.id] || 0;
-      const recommendedOffDays = Math.min(validDays.length, baseStandardOffDays + prevCarryoverOff);
+      const baseStandardOffDays = isPartTimer ? 0 : validDays.filter((d) => d.isRedDay).length;
+      const baseStandardWorkDays = validDays.length - validDays.filter((d) => d.isRedDay).length;
+      const prevCarryoverOff = isPartTimer ? 0 : (prevMonthCarryoverByStaff[stf.id] || 0);
+      const recommendedOffDays = isPartTimer
+        ? 0
+        : Math.min(validDays.length, baseStandardOffDays + prevCarryoverOff);
 
       daysInMonth.forEach((d) => {
         if (isStaffHiddenOnDate(stf, d.dateStr)) {
@@ -1609,7 +1616,7 @@ export default function App() {
         } else {
           streak = 0;
           if (code === '휴무') {
-            offDays += 1;
+            if (!isPartTimer) offDays += 1;
           } else if (code === '연차') {
             leaveUsed += 1;
           } else if (code === '반차') {
@@ -1618,10 +1625,10 @@ export default function App() {
         }
       });
 
-      // 당월 기준 휴무일수보다 실제 휴무일수가 적을 경우 차액만큼 이월휴무 발생 (당월 입력이 있을 때 산출)
-      const carryoverOffToNextMonth = hasAnyScheduleEntry
-        ? Math.max(0, baseStandardOffDays - offDays)
-        : 0;
+      const carryoverOffToNextMonth =
+        !isPartTimer && hasAnyScheduleEntry
+          ? Math.max(0, baseStandardOffDays - offDays)
+          : 0;
 
       const groupBreakdownText = BASE_WORK_GROUPS
         .filter((g) => groupDays[g] > 0)
@@ -1660,6 +1667,7 @@ export default function App() {
     const summaryLines = [];
 
     visibleStaff.forEach((stf) => {
+      if (stf.role === '아르바이트') return;
       if (!canEditScheduleForStaff(stf, nMonthPrefix + '-01')) return;
       const carryDays = scheduleSummaryByStaff[stf.id]?.carryoverOffToNextMonth || 0;
       if (carryDays <= 0) return;
@@ -2720,10 +2728,14 @@ export default function App() {
     const targetOffByStaff = {};
 
     autoStoreStaff.forEach((stf, idx) => {
-      const validDays = daysInMonth.filter((d) => !isStaffHiddenOnDate(stf, d.dateStr));
-      const validRedDays = validDays.filter((d) => d.isRedDay).length;
-      const prevCarry = prevMonthCarryoverByStaff[stf.id] || 0;
-      targetOffByStaff[stf.id] = Math.min(validRedDays + prevCarry, validDays.length);
+      if (stf.role === '아르바이트') {
+        targetOffByStaff[stf.id] = 0;
+      } else {
+        const validDays = daysInMonth.filter((d) => !isStaffHiddenOnDate(stf, d.dateStr));
+        const validRedDays = validDays.filter((d) => d.isRedDay).length;
+        const prevCarry = prevMonthCarryoverByStaff[stf.id] || 0;
+        targetOffByStaff[stf.id] = Math.min(validRedDays + prevCarry, validDays.length);
+      }
 
       offCountByStaff[stf.id] = 0;
       workCountByStaff[stf.id] = 0;
@@ -3204,10 +3216,10 @@ export default function App() {
   const currentStoreRejected = currentStoreStatus === 'REJECTED';
   const activeRemainLeave = leaveSummaryByStaff[activeStaffProfile?.id]?.remaining ?? activeStaffProfile?.annualLeave ?? 0;
 
-  const totalCarryoverOffInView = visibleStaff.reduce(
-    (sum, stf) => sum + (scheduleSummaryByStaff[stf.id]?.carryoverOffToNextMonth || 0),
-    0
-  );
+const totalCarryoverOffInView = visibleStaff.reduce((sum, stf) => {
+    if (stf.role === '아르바이트') return sum;
+    return sum + (scheduleSummaryByStaff[stf.id]?.carryoverOffToNextMonth || 0);
+  }, 0);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 pb-20">
@@ -3668,20 +3680,19 @@ export default function App() {
                             </td>
                           );
                         })}
-                        <td className="border-b border-r border-slate-200 px-2 py-2 text-center bg-indigo-50/30">
-                          <div className="font-bold text-indigo-700">{sum.workDays}일</div>
-                          <div className="text-[10px] text-slate-400">/{sum.baseStandardWorkDays}일</div>
-                        </td>
-                        <td className="border-b border-r border-slate-200 px-2 py-2 text-center font-extrabold text-sky-800 bg-sky-50/50">
-                          {sum.overtimeDays}일
-                        </td>
-                        <td className="border-b border-r border-slate-200 px-2 py-2 text-center bg-slate-50/60">
-                          <div className={sum.offDays < sum.recommendedOffDays ? 'font-bold text-rose-700' : 'font-semibold text-slate-700'}>
-                            {sum.offDays}일
-                          </div>
-                          <div className="text-[10px] text-slate-500">
-                            /{sum.recommendedOffDays}일{sum.prevCarryoverOff > 0 ? '(이월포함)' : ''}
-                          </div>
+                <td className="border-b border-r border-slate-200 px-2 py-2 text-center bg-slate-50/60">
+                          {stf.role === '아르바이트' ? (
+                            <span className="text-[10px] text-slate-400 font-medium">해당없음</span>
+                          ) : (
+                            <>
+                              <div className={sum.offDays < sum.recommendedOffDays ? 'font-bold text-rose-700' : 'font-semibold text-slate-700'}>
+                                {sum.offDays}일
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                /{sum.recommendedOffDays}일{sum.prevCarryoverOff > 0 ? '(이월포함)' : ''}
+                              </div>
+                            </>
+                          )}
                         </td>
                         <td className="border-b border-r border-slate-200 px-2 py-2 text-center font-bold text-amber-800 bg-amber-50/40">
                           {formatDays(sum.leaveUsed)}일
@@ -3690,7 +3701,9 @@ export default function App() {
                           {sum.groupBreakdownText}
                         </td>
                         <td className="border-b border-slate-200 px-2.5 py-2 text-center bg-rose-50/50">
-                          {sum.carryoverOffToNextMonth > 0 ? (
+                          {stf.role === '아르바이트' ? (
+                            <span className="text-[10px] text-slate-400">-</span>
+                          ) : sum.carryoverOffToNextMonth > 0 ? (
                             <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-rose-100 text-rose-800 border border-rose-300">
                               +{sum.carryoverOffToNextMonth}일
                             </span>
