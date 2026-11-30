@@ -4,7 +4,7 @@ import {
   LogOut, Plus, Trash2, CheckCircle2, XCircle, Edit3, KeyRound, ChevronLeft,
   ChevronRight, AlertCircle, ShieldCheck, UserCheck, FileSpreadsheet,
   Download, Upload, ShieldAlert, Send, RotateCcw, BarChart3, UserX, ArrowUpDown,
-  ArrowUp, ArrowDown, TableProperties, Sparkles, Check, RefreshCw
+  ArrowUp, ArrowDown, TableProperties, Sparkles, Check, RefreshCw, Calculator
 } from 'lucide-react';
 import { initializeApp, getApps } from 'firebase/app';
 import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
@@ -134,6 +134,91 @@ const SHIFT_TYPES = [
   { code: '반차', label: '반차', color: 'bg-emerald-100 text-emerald-800 border-emerald-200', isWork: false }
 ];
 
+// 2026년 4대보험 요율 및 비과세 식대 기준
+const MEAL_NON_TAX_DEFAULT = 200000;
+const INS_RATES_2026 = {
+  npsEmp: 0.0475,       // 국민연금 근로자 4.75% (전체 9.5%)
+  nhicEmp: 0.03595,     // 건강보험 근로자 3.595% (전체 7.19%)
+  ltcRatioOfNhic: 0.1314, // 장기요양보험 건강보험의 13.14% (실효 약 0.4724% / 전체 0.9448%)
+  eiEmp: 0.009,         // 고용보험 실업급여 근로자 0.9%
+  npsCo: 0.0475,        // 국민연금 회사 4.75%
+  nhicCo: 0.03595,      // 건강보험 회사 3.595%
+  eiCo: 0.009,          // 고용보험 실업급여 회사 0.9%
+  wciCo: 0.0147         // 산재보험 회사 부담(산업평균 약 1.47%)
+};
+
+const roundTenWon = (num) => Math.round((Number(num) || 0) / 10) * 10;
+
+const calculateLaborRow = ({
+  employmentType = 'REGULAR', // 'REGULAR' | 'DAILY'
+  annualSalary = 0,
+  dailyWage = 0,
+  workDays = 0,
+  bonus = 0,
+  airportAllowance = 0,
+  mealAllowance = MEAL_NON_TAX_DEFAULT,
+  nonTaxMealLimit = MEAL_NON_TAX_DEFAULT
+}) => {
+  const safeBonus = Math.max(0, Number(bonus) || 0);
+  const safeAirport = Math.max(0, Number(airportAllowance) || 0);
+  const safeMeal = Math.max(0, Number(mealAllowance) || 0);
+  const safeNonTaxLimit = Math.max(0, Number(nonTaxMealLimit) || 0);
+
+  const basePay =
+    employmentType === 'DAILY'
+      ? Math.round((Number(dailyWage) || 0) * Math.max(0, Number(workDays) || 0))
+      : Math.round((Number(annualSalary) || 0) / 12);
+
+  const grossPay = basePay + safeBonus + safeAirport + safeMeal;
+  const nonTaxMealDeducted = Math.min(safeMeal, safeNonTaxLimit);
+  const taxableBase = Math.max(0, grossPay - nonTaxMealDeducted);
+
+  const npsEmp = roundTenWon(taxableBase * INS_RATES_2026.npsEmp);
+  const nhicEmp = roundTenWon(taxableBase * INS_RATES_2026.nhicEmp);
+  const ltcEmp = roundTenWon(nhicEmp * INS_RATES_2026.ltcRatioOfNhic);
+  const eiEmp = roundTenWon(taxableBase * INS_RATES_2026.eiEmp);
+
+  // 간이세액표 근사치(근로소득세 + 지방소득세 10%)
+  const estIncomeTax =
+    taxableBase > 1500000
+      ? roundTenWon((taxableBase - 1500000) * 0.045)
+      : roundTenWon(taxableBase * 0.01);
+  const estLocalTax = roundTenWon(estIncomeTax * 0.1);
+
+  const insuranceAndTaxTotal = npsEmp + nhicEmp + ltcEmp + eiEmp + estIncomeTax + estLocalTax;
+  const netPay = grossPay - insuranceAndTaxTotal;
+
+  // 사업주 부담 4대보험(국민연금+건강보험+장기요양+고용보험+산재보험) + 지급액계 = 4대보험 총 인건비
+  const npsCo = roundTenWon(taxableBase * INS_RATES_2026.npsCo);
+  const nhicCo = roundTenWon(taxableBase * INS_RATES_2026.nhicCo);
+  const ltcCo = roundTenWon(nhicCo * INS_RATES_2026.ltcRatioOfNhic);
+  const eiCo = roundTenWon(taxableBase * INS_RATES_2026.eiCo);
+  const wciCo = roundTenWon(taxableBase * INS_RATES_2026.wciCo);
+  const employerInsuranceTotal = npsCo + nhicCo + ltcCo + eiCo + wciCo;
+
+  const totalLaborCostWithInsurance = grossPay + employerInsuranceTotal;
+
+  return {
+    basePay,
+    mealPay: safeMeal,
+    bonusPay: safeBonus,
+    airportPay: safeAirport,
+    grossPay,
+    nonTaxMealDeducted,
+    taxableBase,
+    npsEmp,
+    nhicEmp,
+    ltcEmp,
+    eiEmp,
+    estIncomeTax,
+    estLocalTax,
+    insuranceAndTaxTotal,
+    netPay,
+    employerInsuranceTotal,
+    totalLaborCostWithInsurance
+  };
+};
+
 const normalizeImportedShiftCode = (rawVal) => {
   const cleaned = String(rawVal ?? '').trim().replace(/\s+/g, '');
   if (!cleaned || cleaned === '-') return '';
@@ -204,6 +289,11 @@ const parseScheduleKey = (key) => {
 const formatUsd = (val) => {
   const num = Math.round(Number(val) || 0);
   return '$' + num.toLocaleString();
+};
+
+const formatKrw = (val) => {
+  const num = Math.round(Number(val) || 0);
+  return '₩' + num.toLocaleString();
 };
 
 const formatQty = (val) => {
@@ -291,6 +381,19 @@ export default function App() {
   const [salesRecords, setSalesRecords] = useState({});
   const [leaveRequests, setLeaveRequests] = useState([]);
 
+  // 마스터 관리자 인건비 예측 초기 셋팅 상태 (staffId -> 설정값)
+  const [laborConfigs, setLaborConfigs] = useState({});
+  // 월별 오버라이드 (YYYY-MM_staffId -> { bonus, airportAllowance, dailyWage, workDaysOverride, annualSalary })
+  const [monthlyLaborOverrides, setMonthlyLaborOverrides] = useState({});
+  // 일용직 추가 인원 목록 ({ id, name, storeId, dailyWage, bonus, airportAllowance, mealAllowance, workDays })
+  const [dailyWorkers, setDailyWorkers] = useState([]);
+  const [newDailyName, setNewDailyName] = useState('');
+  const [newDailyStoreId, setNewDailyStoreId] = useState('store_1');
+  const [newDailyWage, setNewDailyWage] = useState('120000');
+  const [newDailyWorkDays, setNewDailyWorkDays] = useState('10');
+  const [newDailyBonus, setNewDailyBonus] = useState('0');
+  const [newDailyAirport, setNewDailyAirport] = useState('0');
+
   const [currentUser, setCurrentUser] = useState(null);
   const [loginMode, setLoginMode] = useState('staff');
   const [selectedAdminId, setSelectedAdminId] = useState('MASTER');
@@ -340,6 +443,9 @@ export default function App() {
           if (data.scheduleApprovals) setScheduleApprovals(data.scheduleApprovals);
           if (data.salesRecords) setSalesRecords(data.salesRecords);
           if (data.leaveRequests) setLeaveRequests(data.leaveRequests);
+          if (data.laborConfigs) setLaborConfigs(data.laborConfigs);
+          if (data.monthlyLaborOverrides) setMonthlyLaborOverrides(data.monthlyLaborOverrides);
+          if (data.dailyWorkers) setDailyWorkers(data.dailyWorkers);
           setSyncStatus('클라우드 실시간 동기화됨');
         } else {
           await setDoc(APP_DOC_REF, {
@@ -351,7 +457,10 @@ export default function App() {
             schedules: {},
             scheduleApprovals: {},
             salesRecords: {},
-            leaveRequests: []
+            leaveRequests: [],
+            laborConfigs: {},
+            monthlyLaborOverrides: {},
+            dailyWorkers: []
           });
           setSyncStatus('초기 데이터 생성 완료');
         }
@@ -392,7 +501,14 @@ export default function App() {
   };
 
   const isAdmin = currentUser?.role === 'admin';
+  const isMasterAdmin = isAdmin && currentUser?.adminId === 'MASTER';
   const adminDisplayName = isAdmin ? currentUser.adminName || '본사 관리자' : '';
+
+  useEffect(() => {
+    if (!isMasterAdmin && activeTab === 'labor_forecast') {
+      setActiveTab('schedule');
+    }
+  }, [isMasterAdmin, activeTab]);
 
   const activeStaffProfile = useMemo(() => {
     if (currentUser?.role !== 'staff') return null;
@@ -1084,6 +1200,83 @@ export default function App() {
     saveToCloud({ stores: updated });
   };
 
+  // 인건비 예측 초기 셋팅 수정 핸들러
+  const handleUpdateLaborConfig = (staffId, field, rawVal) => {
+    const numVal = Math.max(0, Number(String(rawVal).replace(/,/g, '')) || 0);
+    const prev = laborConfigs[staffId] || {
+      employmentType: 'REGULAR',
+      annualSalary: 36000000,
+      dailyWage: 110000,
+      bonus: 0,
+      airportAllowance: 0,
+      mealAllowance: MEAL_NON_TAX_DEFAULT
+    };
+    const updated = {
+      ...laborConfigs,
+      [staffId]: {
+        ...prev,
+        [field]: field === 'employmentType' ? rawVal : numVal
+      }
+    };
+    setLaborConfigs(updated);
+    saveToCloud({ laborConfigs: updated });
+  };
+
+  const handleUpdateMonthlyLaborOverride = (staffId, field, rawVal) => {
+    const numVal = Math.max(0, Number(String(rawVal).replace(/,/g, '')) || 0);
+    const key = currentMonthPrefix + '_' + staffId;
+    const prev = monthlyLaborOverrides[key] || {};
+    const updated = {
+      ...monthlyLaborOverrides,
+      [key]: {
+        ...prev,
+        [field]: numVal
+      }
+    };
+    setMonthlyLaborOverrides(updated);
+    saveToCloud({ monthlyLaborOverrides: updated });
+  };
+
+  const handleAddDailyWorker = (e) => {
+    e.preventDefault();
+    if (!newDailyName.trim()) {
+      alert('일용직 성명을 입력해 주세요.');
+      return;
+    }
+    const worker = {
+      id: 'daily_' + Date.now(),
+      name: newDailyName.trim(),
+      storeId: newDailyStoreId || stores[0]?.id || 'store_1',
+      dailyWage: Math.max(0, Number(newDailyWage) || 0),
+      workDays: Math.max(0, Number(newDailyWorkDays) || 0),
+      bonus: Math.max(0, Number(newDailyBonus) || 0),
+      airportAllowance: Math.max(0, Number(newDailyAirport) || 0),
+      mealAllowance: MEAL_NON_TAX_DEFAULT
+    };
+    const updated = [...dailyWorkers, worker];
+    setDailyWorkers(updated);
+    saveToCloud({ dailyWorkers: updated });
+    setNewDailyName('');
+  };
+
+  const handleUpdateDailyWorker = (workerId, field, rawVal) => {
+    const updated = dailyWorkers.map((w) => {
+      if (w.id !== workerId) return w;
+      if (field === 'name' || field === 'storeId') {
+        return { ...w, [field]: rawVal };
+      }
+      return { ...w, [field]: Math.max(0, Number(rawVal) || 0) };
+    });
+    setDailyWorkers(updated);
+    saveToCloud({ dailyWorkers: updated });
+  };
+
+  const handleDeleteDailyWorker = (workerId) => {
+    const updated = dailyWorkers.filter((w) => w.id !== workerId);
+    setDailyWorkers(updated);
+    saveToCloud({ dailyWorkers: updated });
+  };
+
   const handleClearMonthData = (targetType) => {
     if (!window.confirm(year + '년 ' + (month + 1) + '월 데이터를 삭제하시겠습니까?')) return;
     if (targetType === 'schedule') {
@@ -1166,6 +1359,218 @@ export default function App() {
     });
     return map;
   }, [visibleStaff, daysInMonth, schedules]);
+
+  // 당월 스케줄 기준 직원별 출근일수 맵(일용직 스케줄 근무일수 연동용)
+  const monthWorkDaysByStaffId = useMemo(() => {
+    const counts = {};
+    staffList.forEach((stf) => {
+      let cnt = 0;
+      daysInMonth.forEach((d) => {
+        if (isStaffHiddenOnDate(stf, d.dateStr)) return;
+        if (isWorkCode(schedules[d.dateStr + '_' + stf.id])) {
+          cnt += 1;
+        }
+      });
+      counts[stf.id] = cnt;
+    });
+    return counts;
+  }, [staffList, daysInMonth, schedules]);
+
+  // 마스터 관리자용 매장별·월별 인건비 예측 계산
+  const laborForecastByStore = useMemo(() => {
+    const targetStores =
+      selectedStoreId === 'ALL'
+        ? stores
+        : stores.filter((st) => st.id === selectedStoreId);
+
+    return targetStores.map((st) => {
+      const storeStaff = staffList.filter(
+        (s) => s.storeId === st.id && (!s.resignedAt || s.resignedAt >= currentMonthPrefix + '-01')
+      );
+
+      const staffRows = storeStaff.map((stf) => {
+        const baseCfg = laborConfigs[stf.id] || {
+          employmentType: 'REGULAR',
+          annualSalary: 36000000,
+          dailyWage: 110000,
+          bonus: 0,
+          airportAllowance: 0,
+          mealAllowance: MEAL_NON_TAX_DEFAULT
+        };
+        const monthOv = monthlyLaborOverrides[currentMonthPrefix + '_' + stf.id] || {};
+        const employmentType = baseCfg.employmentType || 'REGULAR';
+        const annualSalary =
+          monthOv.annualSalary !== undefined ? Number(monthOv.annualSalary) : Number(baseCfg.annualSalary) || 0;
+        const dailyWage =
+          monthOv.dailyWage !== undefined ? Number(monthOv.dailyWage) : Number(baseCfg.dailyWage) || 0;
+        const scheduleDays = monthWorkDaysByStaffId[stf.id] || 0;
+        const workDays =
+          monthOv.workDays !== undefined ? Number(monthOv.workDays) : scheduleDays;
+        const bonus =
+          monthOv.bonus !== undefined ? Number(monthOv.bonus) : Number(baseCfg.bonus) || 0;
+        const airportAllowance =
+          monthOv.airportAllowance !== undefined
+            ? Number(monthOv.airportAllowance)
+            : Number(baseCfg.airportAllowance) || 0;
+        const mealAllowance =
+          baseCfg.mealAllowance !== undefined ? Number(baseCfg.mealAllowance) : MEAL_NON_TAX_DEFAULT;
+
+        const calc = calculateLaborRow({
+          employmentType,
+          annualSalary,
+          dailyWage,
+          workDays,
+          bonus,
+          airportAllowance,
+          mealAllowance,
+          nonTaxMealLimit: MEAL_NON_TAX_DEFAULT
+        });
+
+        return {
+          id: stf.id,
+          name: stf.name,
+          role: stf.role,
+          employmentType,
+          annualSalary,
+          dailyWage,
+          workDays,
+          scheduleDays,
+          bonus,
+          airportAllowance,
+          ...calc
+        };
+      });
+
+      const storeDailyRows = dailyWorkers
+        .filter((dw) => dw.storeId === st.id)
+        .map((dw) => {
+          const calc = calculateLaborRow({
+            employmentType: 'DAILY',
+            dailyWage: dw.dailyWage,
+            workDays: dw.workDays,
+            bonus: dw.bonus,
+            airportAllowance: dw.airportAllowance,
+            mealAllowance: dw.mealAllowance ?? MEAL_NON_TAX_DEFAULT,
+            nonTaxMealLimit: MEAL_NON_TAX_DEFAULT
+          });
+          return {
+            ...dw,
+            ...calc
+          };
+        });
+
+      const allRows = [...staffRows, ...storeDailyRows];
+      const totals = allRows.reduce(
+        (acc, r) => {
+          acc.basePay += r.basePay;
+          acc.mealPay += r.mealPay;
+          acc.grossPay += r.grossPay;
+          acc.insuranceAndTaxTotal += r.insuranceAndTaxTotal;
+          acc.netPay += r.netPay;
+          acc.totalLaborCostWithInsurance += r.totalLaborCostWithInsurance;
+          return acc;
+        },
+        {
+          basePay: 0,
+          mealPay: 0,
+          grossPay: 0,
+          insuranceAndTaxTotal: 0,
+          netPay: 0,
+          totalLaborCostWithInsurance: 0
+        }
+      );
+
+      return {
+        store: st,
+        staffRows,
+        storeDailyRows,
+        allRows,
+        totals
+      };
+    });
+  }, [
+    stores,
+    selectedStoreId,
+    staffList,
+    laborConfigs,
+    monthlyLaborOverrides,
+    currentMonthPrefix,
+    monthWorkDaysByStaffId,
+    dailyWorkers
+  ]);
+
+  const grandLaborTotals = useMemo(() => {
+    return laborForecastByStore.reduce(
+      (acc, item) => {
+        acc.basePay += item.totals.basePay;
+        acc.mealPay += item.totals.mealPay;
+        acc.grossPay += item.totals.grossPay;
+        acc.insuranceAndTaxTotal += item.totals.insuranceAndTaxTotal;
+        acc.netPay += item.totals.netPay;
+        acc.totalLaborCostWithInsurance += item.totals.totalLaborCostWithInsurance;
+        return acc;
+      },
+      {
+        basePay: 0,
+        mealPay: 0,
+        grossPay: 0,
+        insuranceAndTaxTotal: 0,
+        netPay: 0,
+        totalLaborCostWithInsurance: 0
+      }
+    );
+  }, [laborForecastByStore]);
+
+  const handleDownloadLaborForecastCsv = () => {
+    const headers = [
+      '매장명',
+      '구분',
+      '성명',
+      '직책/유형',
+      '기본급',
+      '식대(비과세20만)',
+      '상여',
+      '공항수당',
+      '지급액계',
+      '4대보험 및 세금',
+      '차인지급액',
+      '4대보험 총 인건비'
+    ];
+    const rows = [];
+    laborForecastByStore.forEach((group) => {
+      group.allRows.forEach((r) => {
+        rows.push([
+          group.store.name,
+          r.employmentType === 'DAILY' ? '일용직' : '정규직',
+          r.name,
+          r.role || '일용직',
+          r.basePay,
+          r.mealPay,
+          r.bonusPay,
+          r.airportPay,
+          r.grossPay,
+          r.insuranceAndTaxTotal,
+          r.netPay,
+          r.totalLaborCostWithInsurance
+        ]);
+      });
+    });
+    rows.push([
+      '전체 합계',
+      '',
+      '',
+      '',
+      grandLaborTotals.basePay,
+      grandLaborTotals.mealPay,
+      '',
+      '',
+      grandLaborTotals.grossPay,
+      grandLaborTotals.insuranceAndTaxTotal,
+      grandLaborTotals.netPay,
+      grandLaborTotals.totalLaborCostWithInsurance
+    ]);
+    triggerCsvDownload('월별_인건비_예측_' + currentMonthPrefix + '.csv', headers, rows);
+  };
 
   const overStreakStaffNames = useMemo(() => {
     return visibleStaff
@@ -2355,7 +2760,9 @@ export default function App() {
                   {isAdmin ? adminDisplayName : (myStoreObj?.name || '매장')}
                 </span>
                 <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-indigo-300 border border-slate-700">
-                  {isAdmin
+                  {isMasterAdmin
+                    ? 'MASTER ADMIN'
+                    : isAdmin
                     ? 'ADMIN'
                     : activeStaffProfile?.name + ' (' + activeStaffProfile?.role + ' · 잔여연차 ' + formatDays(activeRemainLeave) + '일)'}
                 </span>
@@ -2416,6 +2823,16 @@ export default function App() {
           >
             <BarChart3 className="w-4 h-4" />사원별 배분집계
           </button>
+          {isMasterAdmin && (
+            <button
+              onClick={() => setActiveTab('labor_forecast')}
+              className={activeTab === 'labor_forecast'
+                ? 'px-4 py-2.5 text-xs sm:text-sm font-semibold border-b-2 border-emerald-400 text-emerald-300 whitespace-nowrap flex items-center gap-1.5'
+                : 'px-4 py-2.5 text-xs sm:text-sm font-semibold border-b-2 border-transparent text-emerald-400/80 hover:text-emerald-300 whitespace-nowrap flex items-center gap-1.5'}
+            >
+              <Calculator className="w-4 h-4" />인건비 예측(마스터)
+            </button>
+          )}
           <button
             onClick={() => setActiveTab('leave')}
             className={activeTab === 'leave'
@@ -3235,6 +3652,319 @@ export default function App() {
                 </tbody>
               </table>
             </div>
+          </div>
+        )}
+
+        {activeTab === 'labor_forecast' && isMasterAdmin && (
+          <div className="space-y-6">
+            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-bold text-base flex items-center gap-2">
+                    <Calculator className="w-4 h-4 text-emerald-600" />
+                    <span>{year}년 {month + 1}월 매장별 판매사원 인건비 예측 (마스터 전용)</span>
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    식대 비과세 <strong>₩200,000</strong> 자동 적용(과세/보수 기준에서 제외) · 2026년 4대보험 요율(국민연금 4.75%, 건강보험 3.595%, 장기요양 13.14%, 고용보험 0.9%, 회사부담 산재 1.47% 포함) 자동 산출
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDownloadLaborForecastCsv}
+                  className="flex items-center gap-1.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-3.5 py-2 rounded-lg shadow-sm"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>인건비 예측 엑셀(CSV) 다운로드</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mt-4">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="text-[11px] text-slate-500 font-semibold">기본급 합계</div>
+                  <div className="text-sm font-extrabold text-slate-900 mt-1">{formatKrw(grandLaborTotals.basePay)}</div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="text-[11px] text-slate-500 font-semibold">식대 합계(비과세20만)</div>
+                  <div className="text-sm font-extrabold text-slate-900 mt-1">{formatKrw(grandLaborTotals.mealPay)}</div>
+                </div>
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3">
+                  <div className="text-[11px] text-indigo-800 font-semibold">지급액계</div>
+                  <div className="text-sm font-extrabold text-indigo-950 mt-1">{formatKrw(grandLaborTotals.grossPay)}</div>
+                </div>
+                <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3">
+                  <div className="text-[11px] text-amber-800 font-semibold">4대보험 및 세금</div>
+                  <div className="text-sm font-extrabold text-amber-950 mt-1">{formatKrw(grandLaborTotals.insuranceAndTaxTotal)}</div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-white p-3">
+                  <div className="text-[11px] text-slate-600 font-semibold">차인지급액</div>
+                  <div className="text-sm font-extrabold text-slate-900 mt-1">{formatKrw(grandLaborTotals.netPay)}</div>
+                </div>
+                <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-3">
+                  <div className="text-[11px] text-emerald-800 font-semibold">4대보험 총 인건비</div>
+                  <div className="text-sm font-extrabold text-emerald-950 mt-1">{formatKrw(grandLaborTotals.totalLaborCostWithInsurance)}</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <h3 className="font-bold text-sm mb-3">일용직 인건비 추가 (일당 × 근무일수 + 상여 + 공항수당 + 식대 비과세 20만원)</h3>
+              <form onSubmit={handleAddDailyWorker} className="grid grid-cols-1 sm:grid-cols-7 gap-2.5">
+                <input
+                  type="text"
+                  value={newDailyName}
+                  onChange={(e) => setNewDailyName(e.target.value)}
+                  placeholder="일용직 성명"
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+                <select
+                  value={newDailyStoreId}
+                  onChange={(e) => setNewDailyStoreId(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
+                >
+                  {stores.map((st) => (
+                    <option key={st.id} value={st.id}>{st.name}</option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  min="0"
+                  step="1000"
+                  value={newDailyWage}
+                  onChange={(e) => setNewDailyWage(e.target.value)}
+                  placeholder="일당(원)"
+                  className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={newDailyWorkDays}
+                  onChange={(e) => setNewDailyWorkDays(e.target.value)}
+                  placeholder="근무일수"
+                  className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="1000"
+                  value={newDailyBonus}
+                  onChange={(e) => setNewDailyBonus(e.target.value)}
+                  placeholder="상여(원)"
+                  className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="1000"
+                  value={newDailyAirport}
+                  onChange={(e) => setNewDailyAirport(e.target.value)}
+                  placeholder="공항수당(원)"
+                  className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg px-3 py-2 text-xs flex items-center justify-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" /><span>일용직 추가</span>
+                </button>
+              </form>
+            </div>
+
+            {laborForecastByStore.map((group) => (
+              <div key={group.store.id} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                <div className="p-4 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-sm text-slate-900">
+                    {group.store.name} <span className="text-xs font-normal text-slate-500">({group.allRows.length}명)</span>
+                  </div>
+                  <div className="text-xs flex flex-wrap gap-3 font-semibold">
+                    <span>지급액계: <strong className="text-indigo-700">{formatKrw(group.totals.grossPay)}</strong></span>
+                    <span>차인지급액: <strong className="text-slate-900">{formatKrw(group.totals.netPay)}</strong></span>
+                    <span>4대보험 총 인건비: <strong className="text-emerald-700">{formatKrw(group.totals.totalLaborCostWithInsurance)}</strong></span>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-100 text-slate-700">
+                        <th className="border-b border-r border-slate-200 px-2.5 py-2 text-left min-w-[110px]">성명(구분)</th>
+                        <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[105px]">연봉 / 일당</th>
+                        <th className="border-b border-r border-slate-200 px-2 py-2 text-center min-w-[68px]">일수</th>
+                        <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[95px]">상여</th>
+                        <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[95px]">공항수당</th>
+                        <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[100px] bg-slate-50">기본급</th>
+                        <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[95px] bg-slate-50">식대</th>
+                        <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[105px] bg-indigo-50/70 text-indigo-950">지급액계</th>
+                        <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[110px] bg-amber-50/70 text-amber-950">4대보험 및 세금</th>
+                        <th className="border-b border-r border-slate-200 px-2 py-2 text-right min-w-[105px] bg-slate-50">차인지급액</th>
+                        <th className="border-b border-slate-200 px-2.5 py-2 text-right min-w-[115px] bg-emerald-50/80 text-emerald-950">4대보험 총 인건비</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {group.staffRows.map((r) => (
+                        <tr key={r.id} className="hover:bg-slate-50">
+                          <td className="border-b border-r border-slate-200 px-2.5 py-2">
+                            <div className="font-semibold text-slate-900">{r.name}</div>
+                            <div className="flex items-center gap-1 mt-0.5">
+                              <select
+                                value={r.employmentType}
+                                onChange={(e) => handleUpdateLaborConfig(r.id, 'employmentType', e.target.value)}
+                                className="border border-slate-200 rounded px-1 py-0.5 text-[10px] bg-white font-semibold"
+                              >
+                                <option value="REGULAR">정규직</option>
+                                <option value="DAILY">일용직</option>
+                              </select>
+                              <span className="text-[10px] text-slate-500">{r.role}</span>
+                            </div>
+                          </td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right">
+                            {r.employmentType === 'DAILY' ? (
+                              <input
+                                type="number"
+                                min="0"
+                                step="1000"
+                                value={r.dailyWage}
+                                onChange={(e) => handleUpdateLaborConfig(r.id, 'dailyWage', e.target.value)}
+                                className="w-24 border border-slate-200 rounded px-1.5 py-1 text-right font-semibold"
+                                title="일당"
+                              />
+                            ) : (
+                              <input
+                                type="number"
+                                min="0"
+                                step="100000"
+                                value={r.annualSalary}
+                                onChange={(e) => handleUpdateLaborConfig(r.id, 'annualSalary', e.target.value)}
+                                className="w-24 border border-slate-200 rounded px-1.5 py-1 text-right font-semibold"
+                                title="연봉"
+                              />
+                            )}
+                          </td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-center">
+                            {r.employmentType === 'DAILY' ? (
+                              <input
+                                type="number"
+                                min="0"
+                                step="1"
+                                value={r.workDays}
+                                onChange={(e) => handleUpdateMonthlyLaborOverride(r.id, 'workDays', e.target.value)}
+                                className="w-14 border border-slate-200 rounded px-1 py-1 text-center font-semibold"
+                              />
+                            ) : (
+                              <span className="text-slate-400">월급</span>
+                            )}
+                          </td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right">
+                            <input
+                              type="number"
+                              min="0"
+                              step="10000"
+                              value={r.bonus}
+                              onChange={(e) => handleUpdateMonthlyLaborOverride(r.id, 'bonus', e.target.value)}
+                              className="w-20 border border-slate-200 rounded px-1.5 py-1 text-right"
+                            />
+                          </td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right">
+                            <input
+                              type="number"
+                              min="0"
+                              step="10000"
+                              value={r.airportAllowance}
+                              onChange={(e) => handleUpdateMonthlyLaborOverride(r.id, 'airportAllowance', e.target.value)}
+                              className="w-20 border border-slate-200 rounded px-1.5 py-1 text-right"
+                            />
+                          </td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-semibold bg-slate-50/50">{formatKrw(r.basePay)}</td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-semibold text-slate-700 bg-slate-50/50">{formatKrw(r.mealPay)}</td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-bold text-indigo-800 bg-indigo-50/40">{formatKrw(r.grossPay)}</td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-semibold text-amber-800 bg-amber-50/40">{formatKrw(r.insuranceAndTaxTotal)}</td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-bold text-slate-900 bg-slate-50/50">{formatKrw(r.netPay)}</td>
+                          <td className="border-b border-slate-200 px-2.5 py-2 text-right font-extrabold text-emerald-800 bg-emerald-50/50">{formatKrw(r.totalLaborCostWithInsurance)}</td>
+                        </tr>
+                      ))}
+
+                      {group.storeDailyRows.map((dw) => (
+                        <tr key={dw.id} className="bg-amber-50/20 hover:bg-amber-50/40">
+                          <td className="border-b border-r border-slate-200 px-2.5 py-2">
+                            <div className="font-semibold text-slate-900 flex items-center justify-between gap-1">
+                              <span>{dw.name}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteDailyWorker(dw.id)}
+                                className="text-rose-500 hover:text-rose-700"
+                                title="삭제"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold">일용직</span>
+                          </td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right">
+                            <input
+                              type="number"
+                              min="0"
+                              step="1000"
+                              value={dw.dailyWage}
+                              onChange={(e) => handleUpdateDailyWorker(dw.id, 'dailyWage', e.target.value)}
+                              className="w-24 border border-slate-200 rounded px-1.5 py-1 text-right font-semibold bg-white"
+                            />
+                          </td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-center">
+                            <input
+                              type="number"
+                              min="0"
+                              step="1"
+                              value={dw.workDays}
+                              onChange={(e) => handleUpdateDailyWorker(dw.id, 'workDays', e.target.value)}
+                              className="w-14 border border-slate-200 rounded px-1 py-1 text-center font-semibold bg-white"
+                            />
+                          </td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right">
+                            <input
+                              type="number"
+                              min="0"
+                              step="10000"
+                              value={dw.bonus}
+                              onChange={(e) => handleUpdateDailyWorker(dw.id, 'bonus', e.target.value)}
+                              className="w-20 border border-slate-200 rounded px-1.5 py-1 text-right bg-white"
+                            />
+                          </td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right">
+                            <input
+                              type="number"
+                              min="0"
+                              step="10000"
+                              value={dw.airportAllowance}
+                              onChange={(e) => handleUpdateDailyWorker(dw.id, 'airportAllowance', e.target.value)}
+                              className="w-20 border border-slate-200 rounded px-1.5 py-1 text-right bg-white"
+                            />
+                          </td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-semibold">{formatKrw(dw.basePay)}</td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-semibold">{formatKrw(dw.mealPay)}</td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-bold text-indigo-800 bg-indigo-50/40">{formatKrw(dw.grossPay)}</td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-semibold text-amber-800 bg-amber-50/40">{formatKrw(dw.insuranceAndTaxTotal)}</td>
+                          <td className="border-b border-r border-slate-200 px-2 py-2 text-right font-bold text-slate-900">{formatKrw(dw.netPay)}</td>
+                          <td className="border-b border-slate-200 px-2.5 py-2 text-right font-extrabold text-emerald-800 bg-emerald-50/50">{formatKrw(dw.totalLaborCostWithInsurance)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr className="bg-slate-100 font-bold text-slate-900">
+                        <td colSpan={5} className="border-t-2 border-r border-slate-300 px-2.5 py-2 text-right">
+                          {group.store.name} 소계
+                        </td>
+                        <td className="border-t-2 border-r border-slate-300 px-2 py-2 text-right">{formatKrw(group.totals.basePay)}</td>
+                        <td className="border-t-2 border-r border-slate-300 px-2 py-2 text-right">{formatKrw(group.totals.mealPay)}</td>
+                        <td className="border-t-2 border-r border-slate-300 px-2 py-2 text-right text-indigo-900">{formatKrw(group.totals.grossPay)}</td>
+                        <td className="border-t-2 border-r border-slate-300 px-2 py-2 text-right text-amber-900">{formatKrw(group.totals.insuranceAndTaxTotal)}</td>
+                        <td className="border-t-2 border-r border-slate-300 px-2 py-2 text-right">{formatKrw(group.totals.netPay)}</td>
+                        <td className="border-t-2 border-slate-300 px-2.5 py-2 text-right text-emerald-900">{formatKrw(group.totals.totalLaborCostWithInsurance)}</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
+            ))}
           </div>
         )}
 
